@@ -5,7 +5,7 @@
   "terraformStateBucketPattern": "bckt-{region_code}-tf-state-{env}-{account_id}",
   "terraformStateKeyPattern": "{repository}/{env}/{unit}/terraform.tfstate",
   "terraformUnits": ["edge/auth", "edge/auth-bff", "edge/frontend"],
-  "artifactsBucketParameter": "/nube-segura/account-addons/artifacts/bucket-name",
+  "artifactsBucketParameter": "/nube-segura/account-addons/sam-artifacts/bucket-name",
   "artifactsPrefixPattern": "{repository}/{env}",
   "environments": {
     "dev": [
