@@ -189,7 +189,7 @@ The same infrastructure can be deployed with **CloudFormation/SAM** (`templates/
 
 #### Deploy with CloudFormation (GitHub Actions)
 
-The workflows `deploy-dev.yml` (push to `develop`) and `deploy-prod.yml` (push to `main`) call `deploy.yml`. With `IAC_TOOL=cloudformation` it validates the configuration, logs in with OIDC, checks the account, runs the owner guard, packages the BFF with SAM and runs `cfn_deploy.py deploy --env <env>`, prints the Cognito hand-off, builds and publishes the page, and runs the page and BFF smoke tests. Prerequisite in each account: the shared artifacts bucket of the add-ons repository, whose name is read from the SSM parameter `/nube-segura/account-addons/artifacts/bucket-name` (deployed in dev; **not** deployed in prod yet). In prod the deploy also needs `WAF_WEB_ACL_ARN`, and it sets termination protection and a stack policy that denies replacement or deletion of the user pool, app client, secret, distribution and web bucket.
+The workflows `deploy-dev.yml` (push to `develop`) and `deploy-prod.yml` (push to `main`) call `deploy.yml`. With `IAC_TOOL=cloudformation` it validates the configuration, logs in with OIDC, checks the account, runs the owner guard, packages the BFF with SAM and runs `cfn_deploy.py deploy --env <env>`, prints the Cognito hand-off, builds and publishes the page, and runs the page and BFF smoke tests. Prerequisite in each account: the shared artifacts bucket of the add-ons repository, whose name is read from the SSM parameter `/nube-segura/account-addons/sam-artifacts/bucket-name` (deployed in dev; **not** deployed in prod yet). In prod the deploy also needs `WAF_WEB_ACL_ARN`, and it sets termination protection and a stack policy that denies replacement or deletion of the user pool, app client, secret, distribution and web bucket.
 
 #### Run the scripts by hand
 
@@ -274,7 +274,7 @@ The OIDC deployment role needs permissions for the services below (a checklist; 
 - [ ] Cognito (user pool and app client)
 - [ ] Secrets Manager (the app client secret)
 - [ ] CloudFormation (stacks, change sets, stack policy and termination protection) and the SAM transform, both regions
-- [ ] S3 (objects under the prefix `over-engineered-simple-calculator-webpage/<env>` of the shared artifacts bucket) and SSM read of `/nube-segura/account-addons/artifacts/bucket-name`
+- [ ] S3 (objects under the prefix `over-engineered-simple-calculator-webpage/<env>` of the shared artifacts bucket) and SSM read of `/nube-segura/account-addons/sam-artifacts/bucket-name`
 - [ ] SNS (topic, policy and email subscription)
 - [ ] Lambda (function, function URL and resource policy)
 - [ ] IAM (the BFF execution role and its policy)

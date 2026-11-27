@@ -54,7 +54,7 @@ script reads the producer outputs in the producer's region right before the cons
 dependencies to install: the runtime provides boto3). `sam package` uploads to the shared artifacts bucket of
 `nube-segura-account-addons` under the prefix `over-engineered-simple-calculator-webpage/<env>`. The bucket name
 contains the account ID, so it is not in `samconfig.toml`: the deploy script reads it from the SSM parameter
-`/nube-segura/account-addons/artifacts/bucket-name` and passes `--s3-bucket`. A missing parameter or bucket stops
+`/nube-segura/account-addons/sam-artifacts/bucket-name` and passes `--s3-bucket`. A missing parameter or bucket stops
 the deploy; `resolve_s3` is never used. The function has no `AutoPublishAlias` and no versions.
 
 ## Switch procedure (dev)
