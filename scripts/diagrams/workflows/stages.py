@@ -1,0 +1,431 @@
+# ruff: noqa: E501 - page text: each sentence stays on one line so a change shows as one line in a diff
+"""Workflow files and stages of the pipeline page: one stage is one job of .github/workflows (or a part of a long job).
+
+Each task names the YAML steps it covers; build_workflows_page.py checks them against the real workflow files.
+"""
+
+from typing import Any
+
+
+def task(t: str, do: str, steps: str | list[str], i: str | None = None, always: bool = False) -> dict[str, Any]:
+    d: dict[str, Any] = {"t": t, "do": do, "steps": steps if isinstance(steps, list) else [steps]}
+    if i:
+        d["if"] = i
+    if always:
+        d["always"] = True
+    return d
+
+
+def stage(file: str, job: str, name: str, meta: str, summary: str, tasks: list[dict[str, Any]]) -> dict[str, Any]:
+    return dict(file=file, job=job, name=name, meta=meta, summary=summary, tasks=tasks)
+
+
+DM = "ubuntu-latest, 90 min, environment: dev|prod, concurrency deploy-<env> (queued, never cancelled; dev: shared with Destroy DEV)"
+XM = "ubuntu-latest, 120 min, environment: dev, concurrency deploy-dev (shared with Deploy DEV)"
+CFN = "IAC_TOOL is cloudformation (the default when unset)"
+TF = "IAC_TOOL is terraform"
+OTF = "the owning tool is terraform"
+stages = {
+    # ------------------------------------------------------------------ ci.yml (six parallel jobs, no needs)
+    "ci_flutter": stage(
+        "ci.yml",
+        "flutter",
+        "Flutter app",
+        "ubuntu-latest, Flutter 3.47.5 (stable, cached), working directory src/calculator_app",
+        "Checks and builds the Flutter web page. No AWS access.",
+        [
+            task(
+                "Check out, set up Flutter",
+                "Gets the code and the pinned Flutter SDK with its cache.",
+                ["Checkout Repository", "Setup Flutter"],
+            ),
+            task("Get packages", "flutter pub get.", "Install Dependencies"),
+            task("Run flutter analyze", "Static analysis of the Dart code; any issue fails the job.", "Analyze"),
+            task("Run flutter test", "Runs the widget and unit tests of the page.", "Test"),
+            task(
+                "Build the web app",
+                "flutter build web --release --no-web-resources-cdn: the same build command the deployment uses, without the environment values.",
+                "Build Web",
+            ),
+        ],
+    ),
+    "ci_bff": stage(
+        "ci.yml",
+        "auth-bff",
+        "Auth BFF",
+        "ubuntu-latest, Python 3.14 (pip cache), working directory src/auth_bff",
+        "Checks the login function (backend for frontend) that runs in Lambda. No AWS access.",
+        [
+            task("Check out, set up Python", "Gets the code and Python 3.14.", ["Checkout Repository", "Setup Python"]),
+            task(
+                "Install pinned packages",
+                "Installs the fully pinned requirements-dev.txt and the package itself without dependencies.",
+                "Install Dependencies",
+            ),
+            task(
+                "Audit dependencies",
+                "pip-audit (pinned) over requirements-dev.txt in strict mode: any known vulnerability fails the job.",
+                "Audit Dependencies",
+            ),
+            task("Run ruff lint and format", "Lint, then format check of the BFF code.", ["Ruff Lint", "Ruff Format"]),
+            task("Run mypy", "Type check of src and handler.py.", "Mypy"),
+            task(
+                "Check layering",
+                "lint-imports fails when a layer imports one it must not (domain, application, adapters).",
+                "Import Linter",
+            ),
+            task("Run tests", "pytest with coverage of auth_bff and handler; under 85 percent fails.", "Test"),
+        ],
+    ),
+    "ci_iac": stage(
+        "ci.yml",
+        "iac",
+        "Terraform format, tags",
+        "ubuntu-latest, Terraform 1.16.2, Terragrunt 1.1.5 (checksum verified)",
+        "Format and team standards of the Terraform path (modules/ and environments/). Runs whatever IAC_TOOL is.",
+        [
+            task(
+                "Check out, install tools",
+                "Gets the code; the composite action setup-iac installs Terraform and Terragrunt (SHA-256 checked).",
+                ["Checkout Repository", "Setup IaC Tooling"],
+            ),
+            task("Check Terraform format", "terraform fmt -check -recursive modules.", "Terraform Format"),
+            task("Check Terragrunt format", "terragrunt hcl fmt --check in environments/.", "Terragrunt HCL Format"),
+            task(
+                "Check mandatory tags",
+                "root.hcl must list the five mandatory tags and repo-name must equal the repository name.",
+                "Validate mandatory tags in root.hcl",
+            ),
+            task("Check S3 remote state", 'root.hcl must keep backend = "s3".', "Validate S3 remote state"),
+        ],
+    ),
+    "ci_tfv": stage(
+        "ci.yml",
+        "terraform-validate",
+        "Terraform validate",
+        "ubuntu-latest, no credentials",
+        "terraform validate of the three modules, without a backend and without calling AWS.",
+        [
+            task(
+                "Check out, install tools",
+                "Gets the code and the pinned Terraform and Terragrunt.",
+                ["Checkout Repository", "Setup IaC Tooling"],
+            ),
+            task(
+                "Validate auth and auth-bff",
+                "init -backend=false and validate for modules/auth and modules/auth-bff.",
+                "Validate Modules",
+            ),
+            task(
+                "Validate the frontend module",
+                "Writes a throwaway root in the runner temp folder with both provider aliases and placeholder inputs, then init and validate.",
+                "Validate Frontend Module",
+            ),
+        ],
+    ),
+    "ci_cfn": stage(
+        "ci.yml",
+        "cloudformation-lint",
+        "CloudFormation lint",
+        "ubuntu-latest, 15 min, Python 3.14, cfn-lint 1.48.1, SAM CLI 1.158.0, checkov 3.3.17",
+        "Checks the four templates of the CloudFormation path. Runs whatever IAC_TOOL is.",
+        [
+            task("Check out, set up Python", "Gets the code and Python 3.14.", ["Checkout Repository", "Setup Python"]),
+            task(
+                "Install pinned tools",
+                "Two virtual environments: cfn-lint with SAM CLI, and checkov (their boto3 pins clash).",
+                "Install Pinned Tools",
+            ),
+            task(
+                "Run cfn-lint", "cert.yaml against us-east-1 rules, the other templates against us-east-2.", "cfn-lint"
+            ),
+            task(
+                "Run sam validate",
+                "sam validate --lint of templates/auth-bff.yaml (the only SAM template).",
+                "SAM Validate (lint)",
+            ),
+            task(
+                "Run checkov",
+                "Security scan of templates/; the skips are declared in each resource Metadata with a reason.",
+                "Checkov",
+            ),
+        ],
+    ),
+    "ci_scr": stage(
+        "ci.yml",
+        "scripts",
+        "Deploy scripts",
+        "ubuntu-latest, 15 min, Python 3.14 (pip cache)",
+        "Checks the deploy and guard scripts in scripts/ with fake AWS clients: no credentials and no network.",
+        [
+            task("Check out, set up Python", "Gets the code and Python 3.14.", ["Checkout Repository", "Setup Python"]),
+            task("Install pinned packages", "pip install -r scripts/requirements-dev.txt.", "Install Dependencies"),
+            task(
+                "Run ruff lint and format",
+                "Lint, then format check of everything under scripts/.",
+                ["Ruff Lint", "Ruff Format"],
+            ),
+            task("Run mypy strict", "Strict type check of scripts/ (scripts/pyproject.toml).", "Mypy"),
+            task(
+                "Run tests",
+                "pytest scripts/tests: deploy driver, owner guard, leftover check, parameters and e2e tools; coverage under 85 percent fails.",
+                "Test",
+            ),
+        ],
+    ),
+    # ------------------------------------------------------------------ deploy.yml (one job, three parts)
+    "d_guard": stage(
+        "deploy.yml",
+        "deploy",
+        "Guards and AWS login",
+        DM,
+        "Every check that can fail before anything changes: tool, branch, configuration, account and owner. Installs run before the AWS credentials exist.",
+        [
+            task("Check out the code", "actions/checkout of the pushed commit.", "Checkout Repository"),
+            task(
+                "Check the IAC_TOOL value",
+                "Only terraform or cloudformation pass; unset means cloudformation.",
+                "Validate IAC_TOOL",
+            ),
+            task(
+                "Check branch matches env",
+                "dev only from develop, prod only from main; any other pair fails.",
+                "Validate branch for the environment",
+            ),
+            task(
+                "Check variables and secrets",
+                "AWS_REGION, ROUTE53_ZONE_ID, ROLE_ARN, AWS_ACCOUNT_ID and SUPPORT_EMAIL must be set; prod also needs WAF_WEB_ACL_ARN and refuses the dev-only build variables and a dev AI address.",
+                "Validate environment configuration",
+            ),
+            task(
+                "Install Python script deps",
+                "Python 3.14 and scripts/requirements-dev.txt (boto3) for the deploy scripts.",
+                ["Setup Python", "Install script dependencies"],
+            ),
+            task(
+                "Install SAM CLI",
+                "SAM CLI in its own virtual environment; only the sam command goes on the PATH.",
+                "Setup SAM CLI",
+                CFN,
+            ),
+            task(
+                "Sign in to AWS with OIDC",
+                "Assumes the ROLE_ARN role of the environment with a short-lived GitHub token.",
+                "Configure AWS Credentials",
+            ),
+            task(
+                "Verify the AWS account",
+                "sts get-caller-identity must return AWS_ACCOUNT_ID.",
+                "Verify target AWS account",
+            ),
+            task(
+                "Run the owner guard",
+                "iac_owner_guard.py check: exit 0 free or owned by IAC_TOOL; 2 owned by the other tool; 3 both; 4 not determined. Read-only.",
+                "Owner guard",
+            ),
+        ],
+    ),
+    "d_iac": stage(
+        "deploy.yml",
+        "deploy",
+        "Infrastructure",
+        DM,
+        "Applies the infrastructure with the chosen tool, then publishes the Cognito identifiers the backends need.",
+        [
+            task(
+                "Install Terraform, Terragrunt",
+                "Composite action setup-iac (pinned, checksum verified).",
+                "Setup IaC Tooling",
+                TF,
+            ),
+            task(
+                "Run Terragrunt plan",
+                "terragrunt run --all plan in environments/<env> (auth, auth-bff, frontend).",
+                "Terragrunt Plan",
+                TF,
+            ),
+            task(
+                "Run Terragrunt apply",
+                "terragrunt run --all apply, non-interactive; it plans again (no saved plan).",
+                "Terragrunt Apply",
+                TF,
+            ),
+            task(
+                "Deploy the four stacks",
+                "cfn_deploy.py deploy: auth, cert, auth-bff (SAM package to the shared artifacts bucket), frontend; each change set is guarded (no replace, no remove). dev adds --recover-rollback.",
+                "CloudFormation deploy",
+                CFN,
+            ),
+            task(
+                "Publish Cognito hand-off",
+                "Writes the user pool ID and both app client IDs to the job summary, for the owner to copy into the backend repositories. Identifiers, not secrets.",
+                "Hand-off values for the backends",
+            ),
+        ],
+    ),
+    "d_web": stage(
+        "deploy.yml",
+        "deploy",
+        "Build, publish, smoke test",
+        DM,
+        "Builds the page with the environment values, uploads it behind CloudFront and checks the page and the login function from outside.",
+        [
+            task("Install Flutter", "Pinned Flutter SDK with its cache.", "Setup Flutter"),
+            task(
+                "Build the web app",
+                "flutter build web with the optional API_BASE_URL and AI_API_BASE_URL; dev also passes WS_BASE_URL, EVENTS_* and GRAPHQL_URL; prod fails if any dev-only value is set.",
+                "Build Flutter Web",
+            ),
+            task(
+                "Upload, invalidate cache",
+                "Reads bucket, distribution and URL from the outputs, runs aws s3 sync --delete and a /* CloudFront invalidation.",
+                "Publish web page",
+            ),
+            task(
+                "Smoke test the page",
+                "curl with retries for DNS and the invalidation; the page title must be Over-Engineered Calculator.",
+                "Smoke test",
+            ),
+            task(
+                "Smoke test the BFF",
+                "POST /auth/refresh without a cookie must answer 401 JSON (up to 10 attempts, 15 s apart).",
+                "Smoke test BFF",
+            ),
+        ],
+    ),
+    # ------------------------------------------------------------------ destroy-dev.yml (one job, three parts)
+    "x_check": stage(
+        "destroy-dev.yml",
+        "destroy",
+        "Checks and AWS login",
+        XM,
+        "Refuses the run unless it comes from develop and, for mode destroy, the repository name was typed.",
+        [
+            task("Check out the code", "actions/checkout.", "Checkout Repository"),
+            task(
+                "Check branch and confirm",
+                "Only refs/heads/develop; mode destroy needs confirm equal to the repository name.",
+                "Validate the request",
+            ),
+            task(
+                "Check variables and secrets",
+                "AWS_REGION, ROLE_ARN and AWS_ACCOUNT_ID must be set in the dev environment.",
+                "Validate environment configuration",
+            ),
+            task(
+                "Install Python script deps",
+                "Python 3.14 and scripts/requirements-dev.txt.",
+                ["Setup Python", "Install script dependencies"],
+            ),
+            task("Sign in to AWS with OIDC", "Assumes the dev ROLE_ARN role.", "Configure AWS Credentials"),
+            task(
+                "Verify the AWS account",
+                "The caller account is masked in the log and must equal AWS_ACCOUNT_ID.",
+                "Verify target AWS account",
+            ),
+        ],
+    ),
+    "x_owner": stage(
+        "destroy-dev.yml",
+        "destroy",
+        "Find the owning tool",
+        XM,
+        "Destroys with the tool that created dev, whatever IAC_TOOL says. Read-only so far.",
+        [
+            task(
+                "Detect the owning tool",
+                "iac_owner_guard.py detect prints owner=terraform|cloudformation|none; both (exit 3) or unknown (exit 4) stop the job.",
+                "Detect the owning tool",
+            ),
+            task(
+                "Say nothing to destroy",
+                "Notice only: neither tool owns resources in dev.",
+                "Nothing to destroy",
+                "owner is none",
+            ),
+            task(
+                "Check the Terraform region",
+                "AWS_REGION must equal aws_region in environments/dev/env.hcl.",
+                "Check the Terraform region",
+                OTF,
+            ),
+            task("Install Terraform, Terragrunt", "Composite action setup-iac.", "Setup IaC Tooling", OTF),
+            task(
+                "Count users to be deleted",
+                "Reads the estimated number of users of the dev pool; informational, a failure does not stop the job.",
+                "Show the number of users that would be deleted",
+                "owner is not none (continue-on-error)",
+            ),
+        ],
+    ),
+    "x_run": stage(
+        "destroy-dev.yml",
+        "destroy",
+        "Destroy and verify",
+        XM,
+        "Plan mode only shows what would go; destroy mode deletes it and then checks that nothing of this repository is left.",
+        [
+            task(
+                "Plan the destruction",
+                "terragrunt run --all plan -destroy; output kept for the summary.",
+                "Plan the destruction",
+                OTF,
+            ),
+            task(
+                "Summarize the plan",
+                "Writes the plan lines and the first 150 resources to the job summary.",
+                "Summary of what would be destroyed",
+                OTF,
+            ),
+            task(
+                "Destroy with Terragrunt",
+                "terragrunt run --all destroy -auto-approve.",
+                "Destroy",
+                "owner is terraform and mode is destroy",
+            ),
+            task(
+                "CloudFormation plan or delete",
+                "cfn_deploy.py destroy: plan lists the stacks and the user count; destroy empties the web bucket, deletes frontend, auth-bff, cert, auth and force-deletes a client secret left pending deletion.",
+                "CloudFormation destroy (plan or destroy)",
+                "the owning tool is cloudformation",
+            ),
+            task(
+                "Verify nothing is left",
+                "post_destroy_check.py: tagged resources and untagged kinds, 4 retries 60 s apart; exit 1 when something of the repository is left.",
+                "Verify nothing is left behind",
+                "mode is destroy",
+            ),
+        ],
+    ),
+}
+
+files = {
+    "ci.yml": {
+        "role": "Quality gates: Flutter page, auth BFF, both IaC paths and the deploy scripts. It never touches AWS.",
+        "triggers": ["pull request to develop or main", "called by deploy-dev.yml and deploy-prod.yml"],
+    },
+    "deploy-dev.yml": {
+        "role": "Entry point of dev: runs CI, then the deployment of dev. The deploy job runs on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today).",
+        "triggers": [
+            "push to develop (CI only while DEPLOY_ON_PUSH is not 'true')",
+            "manual (no inputs): always deploys",
+        ],
+    },
+    "deploy-prod.yml": {
+        "role": "Entry point of prod: runs CI, then the deployment of prod. The deploy job runs on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today).",
+        "triggers": [
+            "push to main (CI only while DEPLOY_ON_PUSH is not 'true')",
+            "manual (no inputs; always deploys; the branch check accepts only main)",
+        ],
+    },
+    "deploy.yml": {
+        "role": "The reusable deployment for dev and prod (one job): Terraform or CloudFormation by IAC_TOOL, then build, publish and smoke tests.",
+        "triggers": [
+            "called by deploy-dev.yml and deploy-prod.yml (input environment), on a manual run or a push with DEPLOY_ON_PUSH = 'true'"
+        ],
+    },
+    "destroy-dev.yml": {
+        "role": "Manual teardown of dev: plan by default, typed confirmation to destroy. prod has no destroy workflow.",
+        "triggers": ["manual (inputs mode = plan|destroy, confirm), from develop only"],
+    },
+}

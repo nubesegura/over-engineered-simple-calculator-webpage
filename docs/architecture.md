@@ -4,6 +4,9 @@ The calculator web page is a Flutter Web app served from S3 through CloudFront, 
 
 Diagrams: AWS components in [`architect_components.drawio`](architect_components.drawio) (exported as `architect_components.png`) and layers in [`architect_layers.drawio`](architect_layers.drawio) (exported as `architect_layers.png`).
 
+- GitHub Actions pipelines (open in a browser; works offline): [workflows-flow-animation.html](workflows-flow-animation.html).
+- Scenario animation (open in a browser; works offline): [architecture-scenarios.html](architecture-scenarios.html).
+
 ## What the BFF is and where it runs
 
 The BFF (backend for frontend) is **an AWS Lambda function deployed by this repository** (`modules/auth-bff`, code in `src/auth_bff`). It runs **behind the page's CloudFront distribution**: CloudFront routes `/auth/*` to the function's function URL and everything else to the S3 bucket. It is **not code running inside CloudFront** (not a CloudFront Function and not Lambda@Edge).
