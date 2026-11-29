@@ -673,7 +673,7 @@ const DATA = {
     },
     {
      "t": "Build the web app",
-     "do": "flutter build web with the optional API_BASE_URL and AI_API_BASE_URL; dev also passes WS_BASE_URL, EVENTS_* and GRAPHQL_URL; prod fails if any dev-only value is set.",
+     "do": "flutter build web with the optional API_BASE_URL and AI_API_BASE_URL (https only); dev also passes WS_BASE_URL, EVENTS_* and GRAPHQL_URL; prod fails if any dev-only value is set.",
      "steps": [
       "Build Flutter Web"
      ],
@@ -2942,7 +2942,7 @@ const DATA = {
    "id": "prod-devvar",
    "group": "Deploy PROD",
    "title": "Dev-only value set for prod",
-   "desc": "WS_BASE_URL, EVENTS_REALTIME_DOMAIN, EVENTS_HTTP_DOMAIN or GRAPHQL_URL is visible to prod (environment or repository scope), or AI_API_BASE_URL contains .dev.",
+   "desc": "WS_BASE_URL, EVENTS_REALTIME_DOMAIN, EVENTS_HTTP_DOMAIN or GRAPHQL_URL is visible to prod (environment or repository scope), AI_API_BASE_URL contains .dev., or AI_API_BASE_URL is not a plain https address",
    "result": "Red before AWS; the build step would refuse it again.",
    "trigger": {
     "type": "manual",

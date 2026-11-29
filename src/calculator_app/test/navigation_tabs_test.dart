@@ -6,6 +6,8 @@ import 'package:calculator_app/realtime/realtime_address.dart';
 import 'package:calculator_app/realtime/realtime_channel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'realtime/fake_realtime_channel.dart';
 
@@ -26,16 +28,21 @@ class _FakeAuthApi implements AuthApi {
 
 const _testApiUrl = 'https://api.calc.example.test/api/v1';
 const _testWsUrl = 'wss://example.invalid/dev';
+const _testAiUrl = 'https://ai.calc.example.test';
 
 Future<void> _pumpApp(
   WidgetTester tester, {
   SessionController? session,
   RealtimeChannelFactory? channels,
   LiveHistoryConfig? liveConfig,
+  String? aiBaseUrl = _testAiUrl,
+  http.Client? httpClient,
 }) async {
   await tester.pumpWidget(CalculatorApp(
     loginSupported: true,
     apiBaseUrl: _testApiUrl,
+    aiBaseUrl: aiBaseUrl,
+    httpClient: httpClient,
     session: session ?? SessionController(_FakeAuthApi()),
     realtimeAddress: RealtimeAddress.parse(_testWsUrl),
     realtimeChannels: channels ?? FakeChannelFactory([FakeRealtimeChannel()]),
@@ -97,6 +104,37 @@ void main() {
           findsOneWidget);
       expect(find.byKey(const Key('service-url-label')), findsNothing);
       expect(find.byKey(const Key('realtime-status-chip')), findsNothing);
+    });
+
+    testWidgets(
+        'AI Assistant tab shows the not-available state when no AI address is configured',
+        (tester) async {
+      await _pumpApp(tester, aiBaseUrl: null);
+
+      await tester.tap(find.text('AI Assistant'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('ai-unavailable')), findsOneWidget);
+      expect(find.text('AI assistant is not available in this environment.'),
+          findsOneWidget);
+      expect(
+          find.byKey(const Key('ai-assistant-tab-placeholder')), findsNothing);
+    });
+
+    testWidgets('unconfigured AI tab makes no request to any AI host',
+        (tester) async {
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        return http.Response('{}', 404);
+      });
+      await _pumpApp(tester, aiBaseUrl: null, httpClient: client);
+
+      await tester.tap(find.text('AI Assistant'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('ai-unavailable')), findsOneWidget);
+      expect(requests.where((u) => u.path.endsWith('/calculate')), isEmpty);
     });
 
     testWidgets(

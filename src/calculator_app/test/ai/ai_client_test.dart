@@ -57,8 +57,7 @@ class _FailingRenewalTokenSource implements TokenSource {
 }
 
 void main() {
-  const validBaseUrl =
-      'https://ai.over-engineered-simple-calculator.dev.nube-segura.com';
+  const validBaseUrl = 'https://ai.calc.example.test';
 
   group('AiCalculatorClient URL validation', () {
     test('accepts trusted https URL and localhost', () {

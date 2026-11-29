@@ -2,10 +2,6 @@ import 'ai_models.dart';
 
 /// Configuration constants and error strings for the AI Natural Language tab.
 abstract final class AiConstants {
-  /// Default custom domain URL for the AI Assistant API in dev environment.
-  static const String defaultBaseUrl =
-      'https://ai.over-engineered-simple-calculator.dev.nube-segura.com';
-
   /// Path for the calculation endpoint on the AI API Gateway.
   static const String calculatePath = '/calculate';
 
@@ -21,16 +17,22 @@ abstract final class AiConstants {
   /// Minimum accessible touch target size in logical pixels.
   static const double minTouchTargetSize = 48.0;
 
-  /// Resolves the effective base URL, preferring the compile-time `--dart-define=AI_API_BASE_URL`.
-  static String effectiveBaseUrl() {
-    const fromEnv = String.fromEnvironment('AI_API_BASE_URL');
-    if (fromEnv.isNotEmpty) {
-      return fromEnv;
-    }
-    return defaultBaseUrl;
+  /// Resolves the base URL from the compile-time `--dart-define=AI_API_BASE_URL`.
+  ///
+  /// Returns null when the setting is empty: the AI tab is then disabled and
+  /// no host is called.
+  static String? effectiveBaseUrl() =>
+      resolveBaseUrl(const String.fromEnvironment('AI_API_BASE_URL'));
+
+  /// Trims [raw]; returns null when nothing is left.
+  static String? resolveBaseUrl(String raw) {
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   // User-facing messages
+  static const String notAvailableMessage =
+      'AI assistant is not available in this environment.';
   static const String promptPlaceholder =
       'e.g., What is 12.5 times 4? or Cuanto es 100 entre 4?';
   static const String emptySentenceMessage =

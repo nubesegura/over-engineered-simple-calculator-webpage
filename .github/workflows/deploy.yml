@@ -101,6 +101,11 @@ jobs:
               missing=1
             fi
           fi
+          # The AI address, when set, must be https in every environment (the ID token is sent to it); empty disables the AI tab.
+          if [ -n "$AI_API_BASE_URL" ] && { [[ "$AI_API_BASE_URL" != https://?* ]] || [[ "$AI_API_BASE_URL" =~ [[:space:]] ]]; }; then
+            echo "::error::AI_API_BASE_URL must be an https:// address without spaces"
+            missing=1
+          fi
           for name in AWS_REGION ROUTE53_ZONE_ID; do
             if [ -z "${!name}" ]; then
               echo "::error::Variable '$name' is not set in the '$TARGET' GitHub environment"
@@ -300,6 +305,10 @@ jobs:
               echo "::error::AI_API_BASE_URL for prod cannot point to dev domain"
               exit 1
             fi
+          fi
+          if [ -n "$AI_API_BASE_URL" ] && { [[ "$AI_API_BASE_URL" != https://?* ]] || [[ "$AI_API_BASE_URL" =~ [[:space:]] ]]; }; then
+            echo "::error::AI_API_BASE_URL must be an https:// address without spaces"
+            exit 1
           fi
           flutter pub get
           DEFINES=()

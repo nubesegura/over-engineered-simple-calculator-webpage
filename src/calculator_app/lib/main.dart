@@ -8,6 +8,7 @@ import 'ai/ai_assistant_controller.dart';
 import 'ai/ai_assistant_view.dart';
 import 'ai/ai_calculator_client.dart';
 import 'ai/ai_constants.dart';
+import 'ai/ai_unavailable_view.dart';
 import 'api_address.dart';
 import 'api_client.dart';
 import 'auth/auth_api.dart';
@@ -215,7 +216,7 @@ class _CalculatorHomePageState extends State<CalculatorHomePage>
   bool _ownsLiveHistory = false;
 
   /// AI Assistant controller for the Natural Language tab.
-  late final AiAssistantController _aiController;
+  AiAssistantController? _aiController;
   bool _ownsAiController = false;
 
   /// True while the shown outcome is "not connected": offers the REST action.
@@ -263,17 +264,22 @@ class _CalculatorHomePageState extends State<CalculatorHomePage>
       _aiController = injectedAiController;
       _ownsAiController = false;
     } else {
+      final aiBaseUrl = widget.aiBaseUrl ?? AiConstants.effectiveBaseUrl();
       final client = widget.aiClient ??
-          AiCalculatorClient(
-            baseUrl: widget.aiBaseUrl ?? AiConstants.effectiveBaseUrl(),
-            tokenSource: widget.session,
-            httpClient: widget.httpClient,
-          );
-      _aiController = AiAssistantController(
-        client: client,
-        stopwatchFactory: widget.stopwatchFactory,
-      );
-      _ownsAiController = true;
+          (aiBaseUrl == null
+              ? null
+              : AiCalculatorClient(
+                  baseUrl: aiBaseUrl,
+                  tokenSource: widget.session,
+                  httpClient: widget.httpClient,
+                ));
+      if (client != null) {
+        _aiController = AiAssistantController(
+          client: client,
+          stopwatchFactory: widget.stopwatchFactory,
+        );
+        _ownsAiController = true;
+      }
     }
     widget.session.addListener(_onSessionChanged);
     if (_liveHistory != null) {
@@ -330,7 +336,7 @@ class _CalculatorHomePageState extends State<CalculatorHomePage>
       ..removeListener(_onRealtimeChanged)
       ..dispose();
     if (_ownsAiController) {
-      _aiController.dispose();
+      _aiController?.dispose();
     }
     _historyRefreshTimer?.cancel();
     _controllerA.dispose();
@@ -890,9 +896,13 @@ class _CalculatorHomePageState extends State<CalculatorHomePage>
   }
 
   Widget _buildAiTab(BuildContext context) {
+    final controller = _aiController;
+    if (controller == null) {
+      return const AiUnavailableView(key: Key('ai-unavailable'));
+    }
     return AiAssistantView(
       key: const Key('ai-assistant-tab-placeholder'),
-      controller: _aiController,
+      controller: controller,
     );
   }
 

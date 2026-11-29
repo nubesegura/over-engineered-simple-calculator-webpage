@@ -266,6 +266,7 @@ Each GitHub environment needs:
 | Variable | `AWS_REGION` | Must match `aws_region` in `env.hcl` (`us-east-2`) |
 | Variable | `ROUTE53_ZONE_ID` | Hosted zone of that account |
 | Variable | `IAC_TOOL` | `cloudformation` (default when unset) or `terraform`. **Set `terraform` in `prod` before any merge to `main`** |
+| Variable | `AI_API_BASE_URL` | Optional: https address of the AI Assistant API, passed as `--dart-define=AI_API_BASE_URL=<value>` only when set. Empty = the AI Assistant tab shows "not available" and no request is sent. Must start with `https://`; in prod it must not contain `.dev.` |
 | Variable | `API_BASE_URL` | Optional: build-time override of the Service URL label (empty = calculated address) |
 | Variable | `WAF_WEB_ACL_ARN` | **prod only**: existing CloudFront-scope web ACL in us-east-1 |
 

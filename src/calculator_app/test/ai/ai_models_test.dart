@@ -6,22 +6,23 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   group('AiConstants', () {
     test('has expected default configuration values', () {
-      expect(
-        AiConstants.defaultBaseUrl,
-        'https://ai.over-engineered-simple-calculator.dev.nube-segura.com',
-      );
       expect(AiConstants.calculatePath, '/calculate');
       expect(AiConstants.maxSentenceLength, 200);
       expect(AiConstants.defaultMode, AiMode.tool);
       expect(AiConstants.requestTimeout, const Duration(seconds: 30));
     });
 
-    test('effectiveBaseUrl falls back to defaultBaseUrl when env is not set',
-        () {
-      expect(
-        AiConstants.effectiveBaseUrl(),
-        AiConstants.defaultBaseUrl,
-      );
+    test('effectiveBaseUrl is null when the build setting is empty', () {
+      expect(AiConstants.effectiveBaseUrl(), isNull);
+    });
+
+    test('resolveBaseUrl trims and returns null for empty or blank input', () {
+      expect(AiConstants.resolveBaseUrl(''), isNull);
+      expect(AiConstants.resolveBaseUrl('   \t'), isNull);
+      expect(AiConstants.resolveBaseUrl(' https://ai.example.test '),
+          'https://ai.example.test');
+      expect(AiConstants.resolveBaseUrl('https://ai.example.test'),
+          'https://ai.example.test');
     });
   });
 
