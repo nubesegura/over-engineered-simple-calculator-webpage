@@ -293,7 +293,7 @@ node(
     "api-gateway",
     "AI API",
     "natural language",
-    "AI calculation API of another repository (API Gateway, per the page code), not documented here. Address from the build variable AI_API_BASE_URL; without it the page uses a dev address written in its code.",
+    "AI calculation API of another repository (API Gateway, per the page code), not documented here. Address from the build variable AI_API_BASE_URL; without it the AI tab is disabled and no request is sent.",
 )
 node("a_cf", G(300), "edge", "cloudfront", "CloudFront", "/auth/refresh", CF)
 node("a_bff", U2(0, 300), "compute", "lambda-function", "BFF function", "token renewal", BFF)
@@ -352,7 +352,7 @@ scene(
         ),
         step(
             "AI assistant",
-            "POST <AI address>/calculate with the bearer ID token; a sentence of up to 200 characters, 30-second timeout. Without AI_API_BASE_URL the page falls back to a dev address in its code.",
+            "POST <AI address>/calculate with the bearer ID token; a sentence of up to 200 characters, 30-second timeout. Without AI_API_BASE_URL the tab shows a not-available message and calls no host.",
             flow=["a_br_ai", "~a_br_ai"],
         ),
     ],

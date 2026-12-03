@@ -544,8 +544,8 @@ const DATA = {
       "Install script dependencies"
      ],
      "lines": [
-      130,
-      137
+      135,
+      142
      ]
     },
     {
@@ -556,7 +556,7 @@ const DATA = {
      ],
      "if": "IAC_TOOL is cloudformation (the default when unset)",
      "lines": [
-      142
+      147
      ]
     },
     {
@@ -566,7 +566,7 @@ const DATA = {
       "Configure AWS Credentials"
      ],
      "lines": [
-      151
+      156
      ]
     },
     {
@@ -576,7 +576,7 @@ const DATA = {
       "Verify target AWS account"
      ],
      "lines": [
-      158
+      163
      ]
     },
     {
@@ -586,7 +586,7 @@ const DATA = {
       "Owner guard"
      ],
      "lines": [
-      171
+      176
      ]
     }
    ]
@@ -606,7 +606,7 @@ const DATA = {
      ],
      "if": "IAC_TOOL is terraform",
      "lines": [
-      188
+      193
      ]
     },
     {
@@ -617,7 +617,7 @@ const DATA = {
      ],
      "if": "IAC_TOOL is terraform",
      "lines": [
-      195
+      200
      ]
     },
     {
@@ -628,7 +628,7 @@ const DATA = {
      ],
      "if": "IAC_TOOL is terraform",
      "lines": [
-      203
+      208
      ]
     },
     {
@@ -639,7 +639,7 @@ const DATA = {
      ],
      "if": "IAC_TOOL is cloudformation (the default when unset)",
      "lines": [
-      213
+      218
      ]
     },
     {
@@ -649,7 +649,7 @@ const DATA = {
       "Hand-off values for the backends"
      ],
      "lines": [
-      233
+      238
      ]
     }
    ]
@@ -668,7 +668,7 @@ const DATA = {
       "Setup Flutter"
      ],
      "lines": [
-      272
+      277
      ]
     },
     {
@@ -678,7 +678,7 @@ const DATA = {
       "Build Flutter Web"
      ],
      "lines": [
-      279
+      284
      ]
     },
     {
@@ -688,7 +688,7 @@ const DATA = {
       "Publish web page"
      ],
      "lines": [
-      328
+      337
      ]
     },
     {
@@ -698,7 +698,7 @@ const DATA = {
       "Smoke test"
      ],
      "lines": [
-      347
+      356
      ]
     },
     {
@@ -708,7 +708,7 @@ const DATA = {
       "Smoke test BFF"
      ],
      "lines": [
-      359
+      368
      ]
     }
    ]
@@ -2942,7 +2942,7 @@ const DATA = {
    "id": "prod-devvar",
    "group": "Deploy PROD",
    "title": "Dev-only value set for prod",
-   "desc": "WS_BASE_URL, EVENTS_REALTIME_DOMAIN, EVENTS_HTTP_DOMAIN or GRAPHQL_URL is visible to prod (environment or repository scope), AI_API_BASE_URL contains .dev., or AI_API_BASE_URL is not a plain https address",
+   "desc": "WS_BASE_URL, EVENTS_REALTIME_DOMAIN, EVENTS_HTTP_DOMAIN or GRAPHQL_URL is visible to prod (environment or repository scope), AI_API_BASE_URL contains .dev., or AI_API_BASE_URL is not a plain https address.",
    "result": "Red before AWS; the build step would refuse it again.",
    "trigger": {
     "type": "manual",

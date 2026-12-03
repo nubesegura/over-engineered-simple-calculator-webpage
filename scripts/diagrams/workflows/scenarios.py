@@ -402,7 +402,7 @@ pv(
 pv(
     "prod-devvar",
     "Dev-only value set for prod",
-    "WS_BASE_URL, EVENTS_REALTIME_DOMAIN, EVENTS_HTTP_DOMAIN or GRAPHQL_URL is visible to prod (environment or repository scope), or AI_API_BASE_URL contains .dev.",
+    "WS_BASE_URL, EVENTS_REALTIME_DOMAIN, EVENTS_HTTP_DOMAIN or GRAPHQL_URL is visible to prod (environment or repository scope), AI_API_BASE_URL contains .dev., or AI_API_BASE_URL is not a plain https address.",
     "Red before AWS; the build step would refuse it again.",
     ci(PROD)
     + dep(
