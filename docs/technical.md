@@ -250,6 +250,8 @@ Dependabot (`.github/dependabot.yml`, weekly): `pub` (`/src/calculator_app`), `p
 
 `deploy.yml` adds: validation of `IAC_TOOL`, environment validation (secrets `ROLE_ARN`, `AWS_ACCOUNT_ID`, `SUPPORT_EMAIL`, variables `AWS_REGION`, `ROUTE53_ZONE_ID`, and `WAF_WEB_ACL_ARN` in prod), branch check, OIDC login, account check, the owner guard, then the Terraform path (plan, apply) or the CloudFormation path (`cfn_deploy.py deploy`), the Cognito hand-off summary, build, publish, the page smoke test and the BFF smoke test. The job has a 90 minute timeout and the concurrency group `deploy-<env>`, shared with Destroy DEV. The Flutter build adds `--dart-define=API_BASE_URL=<value>` only when the GitHub variable `API_BASE_URL` is set.
 
+`custom-rules-scan.yml` (push and pull request to `develop` and `main`; separate from CI and the deploys, nothing waits for it): one job that checks out the private `nubesegura-checkov-custom-rules` at a pinned commit (v1.2.1, with the read token below) and runs its scan tool on the whole repository (a public repository cannot call the shared workflow of a private one); it runs only the organization custom Checkov controls of the target environment (`develop` = dev, `main` = prod) and fails on a failed control without a valid central exception; it needs the secret `CHECKOV_RULES_READ_TOKEN` and blocks a merge only if it is made a required status check.
+
 ## CloudFormation/SAM path and IAC_TOOL (spec 006)
 
 Decision record: [ADR 0008](adr/0008-dual-iac-terraform-and-cloudformation.md). Templates, stacks and deploy order: `templates/README.md` and the CloudFormation section of [architecture.md](architecture.md).

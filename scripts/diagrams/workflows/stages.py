@@ -397,6 +397,42 @@ stages = {
             ),
         ],
     ),
+    # ------------------------------------------------------------------ custom-rules-scan.yml (one job)
+    "rs_scan": stage(
+        "custom-rules-scan.yml",
+        "custom-rules-scan",
+        "Custom rules scan",
+        "ubuntu-latest, 15 min; rules repository nubesegura-checkov-custom-rules at a pinned commit (v1.2.1), scan directory '.'",
+        "Runs only the organization custom Checkov controls of the target environment over the Terraform (modules/, environments/) and CloudFormation (templates/) code, with the tool of the private rules repository. No AWS access; nothing waits for it.",
+        [
+            task(
+                "Check out this repository",
+                "actions/checkout of the commit into the folder app/, without keeping the credentials.",
+                "Check out this repository",
+            ),
+            task(
+                "Check out the private rules",
+                "Checks out nubesegura-checkov-custom-rules at the pinned commit of v1.2.1 with the secret CHECKOV_RULES_READ_TOKEN (read-only token); without a working token this step fails.",
+                "Check out the rules",
+            ),
+            task("Set up Python 3.12", "Python 3.12 with the pip cache of the rules requirements.", "Set up Python"),
+            task(
+                "Install Checkov",
+                "pip install of the requirements.txt of the rules repository (Checkov 3.4.12 at v1.2.1).",
+                "Install Checkov",
+            ),
+            task(
+                "Resolve the environment",
+                "Pull request: the target branch decides; push: the pushed branch. develop = dev, main = prod; another branch would give dev with a notice (the triggers only allow develop and main).",
+                "Resolve the environment",
+            ),
+            task(
+                "Scan with the custom controls",
+                "Checkov runs only the custom controls of the environment (dev: SC-AWS-S3-001 and 003; prod: SC-AWS-S3-001 to 004), never its built-in checks. The job summary counts PASSED, FAILED, EXCEPTED and REJECTED-SKIP; any FAILED or REJECTED-SKIP (an inline checkov:skip) without a valid exception in exceptions.yaml of the rules repository fails the job. A file Checkov cannot parse stops the scan with an error.",
+                "Scan with the custom rules",
+            ),
+        ],
+    ),
 }
 
 files = {
@@ -423,6 +459,10 @@ files = {
         "triggers": [
             "called by deploy-dev.yml and deploy-prod.yml (input environment), on a manual run or a push with DEPLOY_ON_PUSH = 'true'"
         ],
+    },
+    "custom-rules-scan.yml": {
+        "role": "Organization custom Checkov rules on the infrastructure code, run with the tool of the private repository nubesegura-checkov-custom-rules at a pinned commit (v1.2.1); the shared workflow of that repository cannot be called from this public repository. A separate workflow: no deployment waits for it; it blocks a merge only if it is made a required status check of the branch.",
+        "triggers": ["pull request to develop or main", "push to develop or main"],
     },
     "destroy-dev.yml": {
         "role": "Manual teardown of dev: plan by default, typed confirmation to destroy. prod has no destroy workflow.",
