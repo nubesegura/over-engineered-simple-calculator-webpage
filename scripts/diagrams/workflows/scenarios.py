@@ -588,11 +588,103 @@ xv(
     fail=("run", 4, "post_destroy_check.py exits 1 after 4 retries."),
 )
 
+
+# ---------------------------------------------------------------------------------------------- Custom rules scan
+RS = "custom-rules-scan.yml"
+READ_INPUT = "CHECKOV_RULES_READ_TOKEN set (read-only token)"
+
+
+def rs(
+    id: str,
+    title: str,
+    desc: str,
+    res: str,
+    ttype: str,
+    ref: str,
+    inputs: list[str],
+    note: str | None = None,
+    at: int | None = None,
+) -> None:
+    """One run of the custom rules scan; at = 0-based task where it fails."""
+    d: dict[str, Any] = {"id": "scan", "stage": "rs_scan", "lane": 0, "via": RS}
+    if at is not None:
+        d.update(outcome="failed", failAt=at)
+    if note:
+        d["note"] = note
+    tt = "Pull request" if ttype == "pr" else f"Push to {ref}"
+    add(id, "Custom rules scan", title, desc, res, ttype, tt, ref, inputs, RS, [d])
+
+
+rs(
+    "rs-pr-dev",
+    "Pull request to develop, passed",
+    "A pull request to develop. The target branch decides the environment: dev, so only SC-AWS-S3-001 and SC-AWS-S3-003 run. CI runs at the same time as a separate workflow.",
+    "Green. A local run of the develop tree on 2026-12-02 (Checkov 3.4.12, rules v1.2.1) counted PASSED 3, FAILED 0. Nothing is deployed.",
+    "pr",
+    "to develop",
+    [READ_INPUT],
+    note="Environment dev (target branch develop): two controls; the summary shows PASSED 3, FAILED 0, EXCEPTED 0, REJECTED-SKIP 0.",
+)
+rs(
+    "rs-push-main",
+    "Push to main, prod controls",
+    "A push to main (a merged pull request). The pushed branch decides the environment: prod, so SC-AWS-S3-001 to SC-AWS-S3-004 run.",
+    "Green. The same local run counted PASSED 6, FAILED 0 for prod. Deploy PROD starts from the same push and does not wait for this scan.",
+    "push",
+    "main",
+    [READ_INPUT],
+    note="Environment prod (pushed branch main): four controls; the summary shows PASSED 6, FAILED 0, EXCEPTED 0, REJECTED-SKIP 0.",
+)
+rs(
+    "rs-blocked",
+    "Failed control, no exception",
+    "A pull request adds an S3 bucket without a full public access block (SC-AWS-S3-001), and exceptions.yaml of the rules repository has no valid entry for it (it is empty today). An inline checkov:skip does not help: it counts as REJECTED-SKIP and blocks the same way.",
+    "Red; the summary lists the control and the resource. It blocks the merge only if the owner makes this check required; no deployment depends on it. Deduced from the workflow and the rules tool, not observed.",
+    "pr",
+    "to develop or main",
+    [READ_INPUT],
+    note="FAILED 1 without a valid exception: the scan step exits 1 after writing the summary.",
+    at=5,
+)
+rs(
+    "rs-expired",
+    "Exception has expired",
+    "A failure was accepted by an entry of exceptions.yaml in the rules repository (taken into account only from a release that holds it, once the pin here moves to it), and its expiry date has passed.",
+    "Red again, with a note naming the expiry date; renew the exception or fix the code. Deduced, not observed.",
+    "push",
+    "develop",
+    [READ_INPUT],
+    note="The expired entry no longer applies: the row counts as FAILED and blocks.",
+    at=5,
+)
+rs(
+    "rs-token",
+    "Read token missing",
+    "The secret CHECKOV_RULES_READ_TOKEN is not set in this repository, has expired, or cannot read the private rules repository.",
+    "Red at the rules checkout; nothing is scanned. Deduced, not observed.",
+    "pr",
+    "to develop or main",
+    ["CHECKOV_RULES_READ_TOKEN missing or invalid"],
+    note="The checkout of the private rules repository fails without a working token.",
+    at=1,
+)
+rs(
+    "rs-parse",
+    "File Checkov cannot parse",
+    "A broken .tf file or template is in the scanned tree.",
+    "Red: the scan fails closed instead of passing, so an unreadable file cannot hide a failure. Deduced, not observed.",
+    "pr",
+    "to develop or main",
+    [READ_INPUT],
+    note="The scan stops with an error before any decision.",
+    at=5,
+)
+
 DATA: dict[str, Any] = {
     "title": "Web page: GitHub Actions pipelines",
-    "subtitle": "Five workflows: CI, Deploy DEV, Deploy PROD, the reusable deployment and Destroy DEV",
-    "asOf": "2026-11-28",
-    "source": ".github/workflows/*.yml, .github/actions/setup-iac and scripts/ (working tree, develop)",
+    "subtitle": "Six workflows: CI, Deploy DEV, Deploy PROD, the reusable deployment, Destroy DEV and the custom rules scan",
+    "asOf": "2026-12-02",
+    "source": ".github/workflows/*.yml, .github/actions/setup-iac and scripts/ (working tree, develop); the scan tool of nubesegura-checkov-custom-rules at v1.2.1",
     "files": files,
     "stages": stages,
     "scenarios": sc,
