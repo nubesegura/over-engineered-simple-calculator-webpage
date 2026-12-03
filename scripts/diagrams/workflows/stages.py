@@ -273,7 +273,7 @@ stages = {
             task("Install Flutter", "Pinned Flutter SDK with its cache.", "Setup Flutter"),
             task(
                 "Build the web app",
-                "flutter build web with the optional API_BASE_URL and AI_API_BASE_URL; dev also passes WS_BASE_URL, EVENTS_* and GRAPHQL_URL; prod fails if any dev-only value is set.",
+                "flutter build web with the optional API_BASE_URL and AI_API_BASE_URL (https only); dev also passes WS_BASE_URL, EVENTS_* and GRAPHQL_URL; prod fails if any dev-only value is set.",
                 "Build Flutter Web",
             ),
             task(
