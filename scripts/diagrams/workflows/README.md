@@ -9,7 +9,7 @@ destroy, failures).
 | `stages.py` | The workflow files (role, triggers) and the stages: one stage is one job, or a part of a long job, with its tasks. Each task names the YAML steps it covers. |
 | `scenarios.py` | The scenarios: trigger, which stages run, in which order (`after`), and how each ends (`outcome`, `failAt`, `skip`). |
 | `engine.html` | The page engine (layout, playback, themes). Vendored as is; the data is injected, the engine is never edited by hand. |
-| `build_workflows_page.py` | Checks the data against the real `.github/workflows/*.yml` and writes the page with the YAML line of every step. |
+| `build.py` | Checks the data against the real `.github/workflows/*.yml` and writes the page with the YAML line of every step. |
 
 ## Regenerate
 
@@ -17,13 +17,13 @@ From the repository root. Standard library only (the workflow files are read lin
 usual block style with two-space indentation fails the build instead of being misread):
 
 ```bash
-python scripts/diagrams/workflows/build_workflows_page.py          # writes docs/workflows-flow-animation.html
-python scripts/diagrams/workflows/build_workflows_page.py --check  # exit 1 if the committed page is stale
+python scripts/diagrams/workflows/build.py          # writes docs/workflows-flow-animation.html
+python scripts/diagrams/workflows/build.py --check  # exit 1 if the committed page is stale
 ```
 
 The output is deterministic. The build fails (and writes nothing) when a stage names a job or step that does not
 exist, when a YAML step is not covered by any task, when the tasks of a job are not in YAML order, or when a scenario
-is inconsistent. `scripts/tests/test_workflows_page.py` runs `--check` in CI.
+is inconsistent. `scripts/tests/test_workflows_page.py` and `scripts/tests/test_diagrams.py` run `--check` in CI.
 
 ## When to update
 

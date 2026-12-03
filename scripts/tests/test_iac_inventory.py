@@ -32,7 +32,9 @@ def make_factory() -> tuple[FakeFactory, FakeCfn, FakeCfn]:
         resources=[resource("Certificate", "AWS::CertificateManager::Certificate", "arn-physical")],
     )
     east1.policies["stk-useast1-oecalc-cert-dev"] = "{}"
-    factory = FakeFactory({("cloudformation", "us-east-2"): east2, ("cloudformation", "us-east-1"): east1})
+    factory = FakeFactory(
+        {("cloudformation", "us-east-2"): east2, ("cloudformation", "us-east-1"): east1}
+    )
     return factory, east2, east1
 
 
@@ -52,9 +54,9 @@ def test_inventory_lists_resources_per_stack_in_deploy_order() -> None:
 
 def test_inventory_holds_no_values() -> None:
     factory, _, _ = make_factory()
-    text = json.dumps(iac_inventory.build_inventory("dev", factory)) + iac_inventory.render_markdown(
+    text = json.dumps(
         iac_inventory.build_inventory("dev", factory)
-    )
+    ) + iac_inventory.render_markdown(iac_inventory.build_inventory("dev", factory))
     assert SECRET_VALUE not in text
     assert "physical" not in text
 
@@ -72,10 +74,14 @@ def test_unreadable_stack_fails_closed() -> None:
     assert iac_inventory.main(["--env", "dev"], client_factory=factory) == 1
 
 
-def test_main_prints_json_and_writes_a_file(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+def test_main_prints_json_and_writes_a_file(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
     factory, _, _ = make_factory()
     assert iac_inventory.main(["--env", "dev"], client_factory=factory) == 0
     assert json.loads(capsys.readouterr().out)["environment"] == "dev"
     target = tmp_path / "inventory.md"
-    code = iac_inventory.main(["--env", "dev", "--format", "markdown", "--output", str(target)], client_factory=factory)
+    code = iac_inventory.main(
+        ["--env", "dev", "--format", "markdown", "--output", str(target)], client_factory=factory
+    )
     assert code == 0 and target.read_text(encoding="utf-8").startswith("## ")

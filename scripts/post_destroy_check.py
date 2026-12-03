@@ -2,21 +2,26 @@
 """Read-only check that nothing of a repository is left in an environment after a destroy.
 
 1. Resource Groups Tagging API: every resource tagged repo-name=<repository> (and env-type=<env>).
-2. Kinds the tagging API does not return or that carry no tags: EventBridge Scheduler schedules, active ECS task
-   definition families, IAM roles by naming convention, secrets (also those scheduled for deletion), KMS keys
-   (also pending deletion) and log groups by naming convention.
-3. Known and expected residues are labelled, not hidden: KMS keys pending deletion, secrets scheduled for deletion.
+2. Kinds the tagging API does not return or that carry no tags: EventBridge Scheduler schedules,
+active ECS task
+   definition families, IAM roles by naming convention, secrets (also those scheduled for deletion),
+   KMS keys (also pending deletion) and log groups by naming convention.
+3. Known and expected residues are labelled, not hidden: KMS keys pending deletion, secrets
+scheduled for deletion.
 
-4. The CloudFormation path adds Secrets Manager secrets, SNS topics, CloudWatch alarms and log groups in
-   both Regions of the stacks (us-east-2 and us-east-1), found by naming convention and filtered by the
-   repo-name tag. A secret scheduled for deletion is an expected residue unless --strict-secrets is given
-   (the CloudFormation destroy force-deletes it, because a pending secret keeps its name).
-5. CloudFront origin access controls (oac-*) and custom response headers policies (rhp-*) of the project, found by
+4. The CloudFormation path adds Secrets Manager secrets, SNS topics, CloudWatch alarms and log
+groups in
+   both Regions of the stacks (us-east-2 and us-east-1), found by naming convention and filtered by
+   the repo-name tag. A secret scheduled for deletion is an expected residue unless --strict-secrets
+   is given (the CloudFormation destroy force-deletes it, because a pending secret keeps its name).
+5. CloudFront origin access controls (oac-*) and custom response headers policies (rhp-*) of the
+project, found by
    naming convention (they carry no tags); read once because CloudFront is global.
 
 Usage: python scripts/post_destroy_check.py --repo-name <repository> --env dev [--profile P]
            [--region us-east-2 --region us-east-1] [--context oecalc] [--strict-secrets]
-Exit code 0 when nothing unexpected is left, 1 otherwise, 2 when a read fails. Only list and describe calls are made.
+Exit code 0 when nothing unexpected is left, 1 otherwise, 2 when a read fails. Only list and
+describe calls are made.
 """
 
 from __future__ import annotations
@@ -32,11 +37,14 @@ from typing import Any
 
 
 def aws(args: list[str], profile: str | None, region: str) -> dict[str, Any]:
-    cmd = ["aws", *args, "--region", region, "--output", "json"] + (["--profile", profile] if profile else [])
+    cmd = ["aws", *args, "--region", region, "--output", "json"] + (
+        ["--profile", profile] if profile else []
+    )
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
     if result.returncode != 0:
         raise RuntimeError(
-            f"aws {' '.join(args[:2])} failed: {re.sub(r'[0-9]{12}', '************', result.stderr.strip())[:200]}"
+            f"aws {' '.join(args[:2])} failed: "
+            f"{re.sub(r'[0-9]{12}', '************', result.stderr.strip())[:200]}"
         )
     return json.loads(result.stdout) if result.stdout.strip() else {}
 
@@ -46,10 +54,12 @@ _CACHE: dict[str, set[str]] = {}
 
 
 def is_stale(arn: str, profile: str | None, region: str) -> bool:
-    """True when the tagging index still lists a resource that no longer exists or is only a tombstone.
+    """True when the tagging index still lists a resource that no longer exists or is only a
+    tombstone.
 
-    The tagging API lags behind deletes; ECS keeps INACTIVE clusters, services and task definitions and
-    STOPPED tasks visible for a while; NAT gateways stay 'deleted' for about an hour. Unknown types are never stale.
+    The tagging API lags behind deletes; ECS keeps INACTIVE clusters, services and task definitions
+    and STOPPED tasks visible for a while; NAT gateways stay 'deleted' for about an hour. Unknown
+    types are never stale.
     """
     svc, rest = arn.split(":")[2], arn.split(":", 5)[5]
     try:
@@ -67,7 +77,9 @@ def is_stale(arn: str, profile: str | None, region: str) -> bool:
                 return arn not in _CACHE["active_td"]
             cluster = name.split("/")[0]
             if kind == "cluster":
-                found = aws(["ecs", "describe-clusters", "--clusters", arn], profile, region).get("clusters", [])
+                found = aws(["ecs", "describe-clusters", "--clusters", arn], profile, region).get(
+                    "clusters", []
+                )
                 return not found or found[0]["status"] == "INACTIVE"
             if kind == "service":
                 found = aws(
@@ -163,7 +175,9 @@ def collect(
     suffix = f"-{a.env}"
     left: list[tuple[str, str]] = []  # unexpected
     expected: list[tuple[str, str]] = []  # known residues
-    stale: list[tuple[str, str]] = []  # listed by the tagging index but already gone or INACTIVE/STOPPED
+    stale: list[
+        tuple[str, str]
+    ] = []  # listed by the tagging index but already gone or INACTIVE/STOPPED
     skipped: list[str] = []  # checks that could not run (missing permission)
 
     def optional(name: str, fn: Callable[[], None]) -> None:
@@ -210,8 +224,12 @@ def collect_region(
     for item in tagged.get("ResourceTagMappingList", []):
         arn = item["ResourceARN"]
         if ":kms:" in arn and ":key/" in arn:
-            state = aws(["kms", "describe-key", "--key-id", arn], a.profile, region)["KeyMetadata"]["KeyState"]
-            (expected if state == "PendingDeletion" else left).append(("kms key", f"{short(arn)} ({state})"))
+            state = aws(["kms", "describe-key", "--key-id", arn], a.profile, region)["KeyMetadata"][
+                "KeyState"
+            ]
+            (expected if state == "PendingDeletion" else left).append(
+                ("kms key", f"{short(arn)} ({state})")
+            )
         elif is_stale(arn, a.profile, region):
             stale.append(("stale tag index entry", short(arn)))
         else:
@@ -223,7 +241,9 @@ def collect_region(
                 left.append(("scheduler schedule", s["Name"]))
 
     def task_definitions() -> None:
-        fam = aws(["ecs", "list-task-definition-families", "--status", "ACTIVE"], a.profile, region).get("families", [])
+        fam = aws(
+            ["ecs", "list-task-definition-families", "--status", "ACTIVE"], a.profile, region
+        ).get("families", [])
         left.extend(("ecs task definition (active)", f) for f in fam if mine(f))
 
     def iam_roles() -> None:
@@ -231,17 +251,17 @@ def collect_region(
             if mine(r["RoleName"]):
                 tags = {
                     t["Key"]: t["Value"]
-                    for t in aws(["iam", "list-role-tags", "--role-name", r["RoleName"]], a.profile, region).get(
-                        "Tags", []
-                    )
+                    for t in aws(
+                        ["iam", "list-role-tags", "--role-name", r["RoleName"]], a.profile, region
+                    ).get("Tags", [])
                 }
                 if ours(tags):
                     left.append(("iam role", r["RoleName"]))
 
     def secrets() -> None:
-        for s in aws(["secretsmanager", "list-secrets", "--include-planned-deletion"], a.profile, region).get(
-            "SecretList", []
-        ):
+        for s in aws(
+            ["secretsmanager", "list-secrets", "--include-planned-deletion"], a.profile, region
+        ).get("SecretList", []):
             tags = {t["Key"]: t["Value"] for t in s.get("Tags", [])}
             if mine(s["Name"]) and ours(tags):
                 pending = bool(s.get("DeletedDate"))
@@ -257,10 +277,12 @@ def collect_region(
                 left.append(("sns topic", f"{name} [{region}]"))
 
     def alarms() -> None:
-        for alarm in aws(["cloudwatch", "describe-alarms", "--alarm-name-prefix", "alrm-"], a.profile, region).get(
-            "MetricAlarms", []
-        ):
-            if mine(alarm["AlarmName"]) and ours(tags_of(alarm["AlarmArn"], "cloudwatch", a.profile, region)):
+        for alarm in aws(
+            ["cloudwatch", "describe-alarms", "--alarm-name-prefix", "alrm-"], a.profile, region
+        ).get("MetricAlarms", []):
+            if mine(alarm["AlarmName"]) and ours(
+                tags_of(alarm["AlarmArn"], "cloudwatch", a.profile, region)
+            ):
                 left.append(("alarm", f"{alarm['AlarmName']} [{region}]"))
 
     def log_groups() -> None:
@@ -286,7 +308,9 @@ def collect_region(
                 left.append(("cloudfront origin access control", f"{item['Name']} ({item['Id']})"))
 
     def cloudfront_response_headers_policies() -> None:
-        listed = aws(["cloudfront", "list-response-headers-policies", "--type", "custom"], a.profile, region)
+        listed = aws(
+            ["cloudfront", "list-response-headers-policies", "--type", "custom"], a.profile, region
+        )
         for item in listed.get("ResponseHeadersPolicyList", {}).get("Items", []):
             policy = item["ResponseHeadersPolicy"]
             name = policy["ResponseHeadersPolicyConfig"]["Name"]
@@ -303,9 +327,12 @@ def collect_region(
     ]
     if first:
         checks.insert(2, ("iam roles", iam_roles))
-        # CloudFront is a global service: read once. Names follow oac-/rhp-<region>-<context>-...-<env>.
+        # CloudFront is a global service: read once. Names follow
+        # oac-/rhp-<region>-<context>-...-<env>.
         checks.append(("cloudfront origin access controls", cloudfront_origin_access_controls))
-        checks.append(("cloudfront response headers policies", cloudfront_response_headers_policies))
+        checks.append(
+            ("cloudfront response headers policies", cloudfront_response_headers_policies)
+        )
     for name, fn in checks:
         optional(f"{name} [{region}]", fn)
 
@@ -328,7 +355,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--strict-secrets",
         action="store_true",
-        help="a secret scheduled for deletion counts as left over (the CloudFormation destroy force-deletes it)",
+        help="a secret scheduled for deletion counts as left over "
+        "(the CloudFormation destroy force-deletes it)",
     )
     ap.add_argument(
         "--retries",
@@ -355,7 +383,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"cannot complete the check: {exc}")
         return 2
 
-    print(f"Post-destroy check: repo-name={a.repo_name} env={a.env} regions={','.join(a.region)} (read-only)")
+    print(
+        f"Post-destroy check: repo-name={a.repo_name} env={a.env} regions={','.join(a.region)} "
+        "(read-only)"
+    )
     for title, rows in (
         ("LEFT OVER", left),
         ("Expected residues (not an error)", expected),
@@ -375,7 +406,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"    - {cat}: {item}")
     if skipped:
         print(f"\nSKIPPED (no permission, not verified): {', '.join(skipped)}")
-    print("\nNot covered: Terraform state bucket objects (kept on purpose), the shared add-on artifacts bucket.")
+    print(
+        "\nNot covered: Terraform state bucket objects (kept on purpose), the shared add-on "
+        "artifacts bucket."
+    )
     return 1 if left else 0
 
 

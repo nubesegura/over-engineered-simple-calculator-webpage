@@ -63,9 +63,15 @@ def test_region_option_limits_the_regions(monkeypatch: pytest.MonkeyPatch) -> No
     assert {region for _, _, region in cli.calls} == {EAST2}
 
 
-def test_active_secret_is_left_over(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_active_secret_is_left_over(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     cli = FakeCli(
-        {("secretsmanager", "list-secrets", EAST2): {"SecretList": [secret("sm-useast2-oecalc-auth-app-client-dev")]}}
+        {
+            ("secretsmanager", "list-secrets", EAST2): {
+                "SecretList": [secret("sm-useast2-oecalc-auth-app-client-dev")]
+            }
+        }
     )
     assert run(monkeypatch, cli) == 1
     assert "sm-useast2-oecalc-auth-app-client-dev" in capsys.readouterr().out
@@ -97,7 +103,9 @@ def test_sns_topic_in_us_east_1_is_left_over(
     cli = FakeCli(
         {
             ("sns", "list-topics", EAST1): {"Topics": [{"TopicArn": arn}]},
-            ("sns", "list-tags-for-resource", EAST1): {"Tags": [{"Key": "repo-name", "Value": REPO}]},
+            ("sns", "list-tags-for-resource", EAST1): {
+                "Tags": [{"Key": "repo-name", "Value": REPO}]
+            },
         }
     )
     assert run(monkeypatch, cli) == 1
@@ -114,21 +122,28 @@ def test_topic_of_another_environment_or_repository_is_ignored(
     cli = FakeCli(
         {
             ("sns", "list-topics", EAST2): {"Topics": topics},
-            ("sns", "list-tags-for-resource", EAST2): {"Tags": [{"Key": "repo-name", "Value": "other"}]},
+            ("sns", "list-tags-for-resource", EAST2): {
+                "Tags": [{"Key": "repo-name", "Value": "other"}]
+            },
         }
     )
     assert run(monkeypatch, cli) == 0
 
 
-def test_alarm_is_left_over(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_alarm_is_left_over(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     alarm = {
         "AlarmName": "alrm-useast1-oecalc-web-cert-expiry-30d-dev",
-        "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:alrm-useast1-oecalc-web-cert-expiry-30d-dev",
+        "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:"
+        "alrm-useast1-oecalc-web-cert-expiry-30d-dev",
     }
     cli = FakeCli(
         {
             ("cloudwatch", "describe-alarms", EAST1): {"MetricAlarms": [alarm]},
-            ("cloudwatch", "list-tags-for-resource", EAST1): {"Tags": [{"Key": "repo-name", "Value": REPO}]},
+            ("cloudwatch", "list-tags-for-resource", EAST1): {
+                "Tags": [{"Key": "repo-name", "Value": REPO}]
+            },
         }
     )
     assert run(monkeypatch, cli) == 1
@@ -138,7 +153,8 @@ def test_alarm_is_left_over(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capt
 def test_log_group_is_left_over(monkeypatch: pytest.MonkeyPatch) -> None:
     group = {
         "logGroupName": "/aws/lambda/fnc-useast2-oecalc-auth-bff-dev",
-        "arn": "arn:aws:logs:us-east-2:000000000000:log-group:/aws/lambda/fnc-useast2-oecalc-auth-bff-dev:*",
+        "arn": "arn:aws:logs:us-east-2:000000000000:log-group:"
+        "/aws/lambda/fnc-useast2-oecalc-auth-bff-dev:*",
     }
     cli = FakeCli({("logs", "describe-log-groups", EAST2): {"logGroups": [group]}})
     assert run(monkeypatch, cli) == 1
@@ -146,7 +162,9 @@ def test_log_group_is_left_over(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_tagged_resource_is_left_over(monkeypatch: pytest.MonkeyPatch) -> None:
     item = {"ResourceARN": "arn:aws:cloudfront::000000000000:distribution/EFAKE"}
-    cli = FakeCli({("resourcegroupstaggingapi", "get-resources", EAST1): {"ResourceTagMappingList": [item]}})
+    cli = FakeCli(
+        {("resourcegroupstaggingapi", "get-resources", EAST1): {"ResourceTagMappingList": [item]}}
+    )
     assert run(monkeypatch, cli) == 1
 
 
@@ -165,12 +183,19 @@ def test_missing_permission_on_an_optional_check_is_reported_as_skipped(
 
 
 def oac_list(*names: str) -> dict[str, Any]:
-    return {"OriginAccessControlList": {"Items": [{"Id": f"E{i}", "Name": n} for i, n in enumerate(names)]}}
+    return {
+        "OriginAccessControlList": {
+            "Items": [{"Id": f"E{i}", "Name": n} for i, n in enumerate(names)]
+        }
+    }
 
 
 def rhp_list(*names: str) -> dict[str, Any]:
     items = [
-        {"Type": "custom", "ResponseHeadersPolicy": {"Id": f"P{i}", "ResponseHeadersPolicyConfig": {"Name": n}}}
+        {
+            "Type": "custom",
+            "ResponseHeadersPolicy": {"Id": f"P{i}", "ResponseHeadersPolicyConfig": {"Name": n}},
+        }
         for i, n in enumerate(names)
     ]
     return {"ResponseHeadersPolicyList": {"Items": items}}
@@ -182,7 +207,10 @@ def test_cloudfront_oac_and_response_headers_policy_are_left_over(
     cli = FakeCli(
         {
             ("cloudfront", "list-origin-access-controls", EAST2): oac_list(
-                "oac-useast2-oecalc-web-dev", "oac-useast2-oecalc-auth-bff-dev", "oac-useast2-oecalc-web-prod", "other"
+                "oac-useast2-oecalc-web-dev",
+                "oac-useast2-oecalc-auth-bff-dev",
+                "oac-useast2-oecalc-web-prod",
+                "other",
             ),
             ("cloudfront", "list-response-headers-policies", EAST2): rhp_list(
                 "rhp-useast2-oecalc-web-dev", "rhp-useast2-oecalc-web-prod", "rhp-other-dev"
@@ -199,15 +227,29 @@ def test_cloudfront_oac_and_response_headers_policy_are_left_over(
 def test_cloudfront_is_global_and_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
     cli = FakeCli()
     assert run(monkeypatch, cli) == 0
-    assert sum(1 for s, c, _ in cli.calls if s == "cloudfront" and c == "list-origin-access-controls") == 1
-    assert sum(1 for s, c, _ in cli.calls if s == "cloudfront" and c == "list-response-headers-policies") == 1
+    assert (
+        sum(1 for s, c, _ in cli.calls if s == "cloudfront" and c == "list-origin-access-controls")
+        == 1
+    )
+    assert (
+        sum(
+            1
+            for s, c, _ in cli.calls
+            if s == "cloudfront" and c == "list-response-headers-policies"
+        )
+        == 1
+    )
 
 
 def test_cloudfront_empty_lists_are_clean(monkeypatch: pytest.MonkeyPatch) -> None:
     cli = FakeCli(
         {
-            ("cloudfront", "list-origin-access-controls", EAST2): {"OriginAccessControlList": {"Quantity": 0}},
-            ("cloudfront", "list-response-headers-policies", EAST2): {"ResponseHeadersPolicyList": {"Quantity": 0}},
+            ("cloudfront", "list-origin-access-controls", EAST2): {
+                "OriginAccessControlList": {"Quantity": 0}
+            },
+            ("cloudfront", "list-response-headers-policies", EAST2): {
+                "ResponseHeadersPolicyList": {"Quantity": 0}
+            },
         }
     )
     assert run(monkeypatch, cli) == 0

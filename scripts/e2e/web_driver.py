@@ -1,13 +1,15 @@
-"""Recorded end-to-end run of the deployed webpage in dev: sign in, calculate, sign out, check the refusal.
+"""Recorded end-to-end run of the webpage in dev: sign in, calculate, sign out, check the refusal.
 
 Usage (from the repository root, after create_test_user.py):
-    python scripts/e2e/web_driver.py [--record] [--headless] [--run-dir e2e-runs/<UTC date>-<UTC time>]
+    python scripts/e2e/web_driver.py [--record] [--headless] [--run-dir e2e-runs/<UTC date>-<UTC
+    time>]
 
-Opens the page in a visible Chromium (Playwright), turns on the Flutter accessibility tree, signs in with the test user
-of ``.secrets/test-users-dev.json``, uses the calculator, signs out and checks that /auth/refresh refuses the session.
-Writes into the run folder: run.log (one line per step, secret guard), results.json (start/end time, checks),
-trace.zip (redacted), screenshots, and recording.mp4 with --record (ffmpeg, recorder.py).
-The password is never printed or logged; trace and summary are redacted and rescanned at the end. Dev only.
+Opens the page in a visible Chromium (Playwright), turns on the Flutter accessibility tree, signs in
+with the test user of ``.secrets/test-users-dev.json``, uses the calculator, signs out and checks
+that /auth/refresh refuses the session. Writes into the run folder: run.log (one line per step,
+secret guard), results.json (start/end time, checks), trace.zip (redacted), screenshots, and
+recording.mp4 with --record (ffmpeg, recorder.py). The password is never printed or logged; trace
+and summary are redacted and rescanned at the end. Dev only.
 
 Exit codes: 0 every check passed, 1 a check failed, 2 usage or setup error.
 """
@@ -63,12 +65,15 @@ def load_password(secrets_file: Path, email: str) -> str:
     try:
         data = json.loads(secrets_file.read_text(encoding="utf-8"))
         return str(data[email])
-    except (OSError, ValueError, KeyError):
-        raise SystemExit(f"no password for the test user in {secrets_file}; run create_test_user.py first") from None
+    except OSError, ValueError, KeyError:
+        raise SystemExit(
+            f"no password for the test user in {secrets_file}; run create_test_user.py first"
+        ) from None
 
 
 def result_text_ok(text: str, expected: str = EXPECTED_SUM) -> bool:
-    """True when the calculator shows `Result: <expected>` (number formatting ignored: 13 or 13.0)."""
+    """True when the calculator shows `Result: <expected>` (number formatting ignored: 13 or
+    13.0)."""
     prefix = "Result:"
     if prefix not in text:
         return False
@@ -80,22 +85,26 @@ def result_text_ok(text: str, expected: str = EXPECTED_SUM) -> bool:
 
 
 def status_semantics_label(status: str) -> str:
-    """Accessible name of the real-time status chip (RealtimeConstants.statusSemanticsLabel in the app)."""
+    """Accessible name of the real-time status chip (RealtimeConstants.statusSemanticsLabel in the
+    app)."""
     return f"Connection status: {status}"
 
 
 def live_history_semantics_label(status: str = LIVE_HISTORY_LIVE) -> str:
-    """Accessible name of the live-history status chip (LiveHistoryConstants.statusSemanticsLabel in the app)."""
+    """Accessible name of the live-history status chip (LiveHistoryConstants.statusSemanticsLabel in
+    the app)."""
     return f"Live history status: {status}"
 
 
 def message_shown(text: str, message: str) -> bool:
-    """True when the result line is `Result: <message>` (the app shows real-time errors in the result line)."""
+    """True when the result line is `Result: <message>` (the app shows real-time errors in the
+    result line)."""
     return text.strip().startswith("Result:") and message in text
 
 
 def console_leaks(lines: list[str], passwords: list[str]) -> list[str]:
-    """Kinds of secret (never values) found in the browser console lines: password, JWT, `token=` or `header-`."""
+    """Kinds of secret (never values) found in the browser console lines: password, JWT, `token=` or
+    `header-`."""
     return e2e_redact.secret_kinds("\n".join(lines).encode("utf-8"), passwords)
 
 
@@ -127,18 +136,26 @@ def wait_for_live_history_status(
 
 
 def verify_live_history_auto_updated(page: Any, rec: Recorder, out: Path | None = None) -> bool:
-    """Verify within 3s that both real-time calculations appear in History with `· websocket` without Refresh."""
+    """Verify within 3s that both real-time calculations appear in History with `· websocket`
+    without Refresh."""
     try:
-        page.get_by_text(LIVE_HISTORY_PRODUCT_ROW).first.wait_for(timeout=LIVE_HISTORY_UPDATE_TIMEOUT_MS)
-        page.get_by_text(LIVE_HISTORY_DIVIDE_BY_ZERO_ROW).first.wait_for(timeout=LIVE_HISTORY_UPDATE_TIMEOUT_MS)
-        page.get_by_text(LIVE_HISTORY_WEBSOCKET_SUBTITLE).first.wait_for(timeout=LIVE_HISTORY_UPDATE_TIMEOUT_MS)
+        page.get_by_text(LIVE_HISTORY_PRODUCT_ROW).first.wait_for(
+            timeout=LIVE_HISTORY_UPDATE_TIMEOUT_MS
+        )
+        page.get_by_text(LIVE_HISTORY_DIVIDE_BY_ZERO_ROW).first.wait_for(
+            timeout=LIVE_HISTORY_UPDATE_TIMEOUT_MS
+        )
+        page.get_by_text(LIVE_HISTORY_WEBSOCKET_SUBTITLE).first.wait_for(
+            timeout=LIVE_HISTORY_UPDATE_TIMEOUT_MS
+        )
     except Exception as error:  # noqa: BLE001 - report missing row or timeout as a failed check
         rec.check("live_history_auto_updated", False, type(error).__name__)
         return False
     rec.check(
         "live_history_auto_updated",
         True,
-        f"{LIVE_HISTORY_PRODUCT_ROW}; {LIVE_HISTORY_DIVIDE_BY_ZERO_ROW} ({LIVE_HISTORY_WEBSOCKET_SUBTITLE})",
+        f"{LIVE_HISTORY_PRODUCT_ROW}; {LIVE_HISTORY_DIVIDE_BY_ZERO_ROW} "
+        f"({LIVE_HISTORY_WEBSOCKET_SUBTITLE})",
     )
     if out is not None:
         page.screenshot(path=out / "08-live-history-updated.png")
@@ -147,7 +164,8 @@ def verify_live_history_auto_updated(page: Any, rec: Recorder, out: Path | None 
 
 @dataclass
 class SocketTracker:
-    """Counts the WebSockets the page opened and how many closed; the URL (it carries the token) is never kept."""
+    """Counts the WebSockets the page opened and how many closed; the URL (it carries the token) is
+    never kept."""
 
     opened: int = 0
     closed: int = 0
@@ -167,7 +185,8 @@ class SocketTracker:
 
 
 def refusal_ok(status: int, content_type: str) -> bool:
-    """After sign-out /auth/refresh must refuse with a JSON error (a 200 HTML page is the SPA fallback)."""
+    """After sign-out /auth/refresh must refuse with a JSON error (a 200 HTML page is the SPA
+    fallback)."""
     return status in (400, 401, 403) and "json" in content_type.lower()
 
 
@@ -184,14 +203,17 @@ class Recorder:
 
     def log(self, action: str, result: str, detail: str = "") -> None:
         self.step += 1
-        e2e_log.write_line(self.run_dir / "run.log", [f"{self.step:02d}", action, result, detail], self.passwords)
+        e2e_log.write_line(
+            self.run_dir / "run.log", [f"{self.step:02d}", action, result, detail], self.passwords
+        )
 
     def check(self, name: str, passed: bool, detail: str = "") -> None:
         self.checks[name] = passed
         self.log(name, "ok" if passed else "FAILED", detail)
 
     def note(self, name: str, passed: bool, detail: str = "") -> None:
-        """Result that is reported but does not decide the run (it depends on something outside this stack)."""
+        """Result that is reported but does not decide the run (it depends on something outside this
+        stack)."""
         self.informational[name] = passed
         self.log(name, "ok" if passed else "NOT OK (informational)", detail)
 
@@ -203,12 +225,15 @@ class Recorder:
             "informational": self.informational,
             "passed": bool(self.checks) and all(self.checks.values()),
         }
-        (self.run_dir / "results.json").write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
+        (self.run_dir / "results.json").write_bytes(
+            (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        )
         return data
 
 
 def enable_semantics(page: Any) -> None:  # pragma: no cover - needs a browser
-    """Flutter web draws on a canvas; the accessibility tree (what Playwright can see) is off until this is clicked."""
+    """Flutter web draws on a canvas; the accessibility tree (what Playwright can see) is off until
+    this is clicked."""
     page.locator("flt-semantics-placeholder").dispatch_event("click")
 
 
@@ -218,8 +243,11 @@ def sign_in(page: Any, email: str, password: str) -> None:  # pragma: no cover -
     page.get_by_role("button", name="Log in").click()
 
 
-def calculate(page: Any, first: str, second: str, symbol: str, done: Callable[[str], bool]) -> str:  # pragma: no cover
-    """Fill the fields, pick the operation, press Calculate and wait until `done(result line)` or the timeout."""
+def calculate(
+    page: Any, first: str, second: str, symbol: str, done: Callable[[str], bool]
+) -> str:  # pragma: no cover
+    """Fill the fields, pick the operation, press Calculate and wait until `done(result line)` or
+    the timeout."""
     page.get_by_role("textbox", name="First Number").fill(first)
     page.get_by_role("textbox", name="Second Number").fill(second)
     page.get_by_role("button", name=symbol, exact=True).click()
@@ -235,10 +263,14 @@ def calculate(page: Any, first: str, second: str, symbol: str, done: Callable[[s
 
 
 def use_calculator(page: Any) -> str:  # pragma: no cover - needs a browser
-    return calculate(page, FIRST_NUMBER, SECOND_NUMBER, "+", lambda text: result_text_ok(text) or "Error" in text)
+    return calculate(
+        page, FIRST_NUMBER, SECOND_NUMBER, "+", lambda text: result_text_ok(text) or "Error" in text
+    )
 
 
-def wait_for_sockets_closed(page: Any, sockets: SocketTracker) -> None:  # pragma: no cover - needs a browser
+def wait_for_sockets_closed(
+    page: Any, sockets: SocketTracker
+) -> None:  # pragma: no cover - needs a browser
     deadline = time.monotonic() + STEP_TIMEOUT_MS / 1000
     while not sockets.all_closed() and time.monotonic() < deadline:
         page.wait_for_timeout(250)
@@ -251,10 +283,13 @@ def run_realtime(
     sockets: SocketTracker,
     live_history_active: bool = False,
 ) -> None:  # pragma: no cover
-    """Real-time mode: connect, 6 x 7 = 42, 1 / 0 shows divide-by-zero, and check live history auto-update."""
+    """Real-time mode: connect, 6 x 7 = 42, 1 / 0 shows divide-by-zero, and check live history
+    auto-update."""
     page.get_by_role("button", name=REALTIME_MODE_LABEL).click()
     chip = status_semantics_label(CONNECTED)
-    page.get_by_text(chip, exact=True).or_(page.get_by_label(chip, exact=True)).first.wait_for(timeout=STEP_TIMEOUT_MS)
+    page.get_by_text(chip, exact=True).or_(page.get_by_label(chip, exact=True)).first.wait_for(
+        timeout=STEP_TIMEOUT_MS
+    )
     rec.check("real-time mode shows Connected", True)
     page.screenshot(path=out / "05-realtime-connected.png")
 
@@ -263,7 +298,11 @@ def run_realtime(
     page.screenshot(path=out / "06-realtime-product.png")
 
     text = calculate(page, "1", "0", "÷", lambda t: DIVIDE_BY_ZERO in t)
-    rec.check("real-time 1 / 0 shows the divide-by-zero text", message_shown(text, DIVIDE_BY_ZERO), text[:80])
+    rec.check(
+        "real-time 1 / 0 shows the divide-by-zero text",
+        message_shown(text, DIVIDE_BY_ZERO),
+        text[:80],
+    )
     page.screenshot(path=out / "07-realtime-divide-by-zero.png")
 
     if live_history_active:
@@ -282,9 +321,13 @@ def submit_ai_calculation(
 ) -> None:  # pragma: no cover - needs a browser
     """Fill the natural language prompt, choose computation mode, and click Calculate with AI."""
     if mode == "model":
-        page.get_by_text(AI_MODEL_MODE).or_(page.get_by_role("button", name=AI_MODEL_MODE)).first.click()
+        page.get_by_text(AI_MODEL_MODE).or_(
+            page.get_by_role("button", name=AI_MODEL_MODE)
+        ).first.click()
     else:
-        page.get_by_text(AI_TOOL_MODE).or_(page.get_by_role("button", name=AI_TOOL_MODE)).first.click()
+        page.get_by_text(AI_TOOL_MODE).or_(
+            page.get_by_role("button", name=AI_TOOL_MODE)
+        ).first.click()
 
     prompt_field = (
         page.get_by_role("textbox", name=AI_PROMPT_LABEL)
@@ -301,11 +344,17 @@ def submit_ai_calculation(
     )
 
 
-def get_ai_result(page: Any, timeout_ms: int = CALCULATE_TIMEOUT_MS) -> dict[str, str]:  # pragma: no cover
+def get_ai_result(
+    page: Any, timeout_ms: int = CALCULATE_TIMEOUT_MS
+) -> dict[str, str]:  # pragma: no cover
     """Wait for AI calculation result and return dict with answer and formula."""
-    result_card = page.locator('[data-key="ai-result-card"]').or_(page.get_by_text("Request ID:")).first
+    result_card = (
+        page.locator('[data-key="ai-result-card"]').or_(page.get_by_text("Request ID:")).first
+    )
     result_card.wait_for(timeout=timeout_ms)
-    answer_locator = page.locator('[data-key="ai-conversational-answer"]').or_(page.locator('[aria-label*="answer"]'))
+    answer_locator = page.locator('[data-key="ai-conversational-answer"]').or_(
+        page.locator('[aria-label*="answer"]')
+    )
     answer = str(answer_locator.first.inner_text()) if int(answer_locator.count()) > 0 else ""
     badge_locator = page.locator('[data-key="ai-calculation-badge"]')
     formula = str(badge_locator.first.inner_text()) if int(badge_locator.count()) > 0 else ""
@@ -337,11 +386,14 @@ def drive(
     refresh = [c for c in cookies if "refresh" in c["name"].lower() or c.get("httpOnly")]
     rec.check("signed in (calculator shown)", True)
     rec.check(
-        "session cookie is HttpOnly and Secure", bool(refresh) and all(c["httpOnly"] and c["secure"] for c in refresh)
+        "session cookie is HttpOnly and Secure",
+        bool(refresh) and all(c["httpOnly"] and c["secure"] for c in refresh),
     )
     page.screenshot(path=out / "02-calculator.png")
 
-    live_history_active = wait_for_live_history_status(page, rec, require_live_history=require_live_history)
+    live_history_active = wait_for_live_history_status(
+        page, rec, require_live_history=require_live_history
+    )
 
     text = use_calculator(page)
     shown = text.replace("\n", " ")[:80]
@@ -357,7 +409,11 @@ def drive(
     login.wait_for(timeout=STEP_TIMEOUT_MS)
     rec.check("signed out (login page shown again)", True)
     wait_for_sockets_closed(page, sockets)
-    rec.check("real-time socket closed after log out", sockets.opened > 0 and sockets.all_closed(), sockets.summary())
+    rec.check(
+        "real-time socket closed after log out",
+        sockets.opened > 0 and sockets.all_closed(),
+        sockets.summary(),
+    )
     page.screenshot(path=out / "04-signed-out.png")
 
     response = context.request.post(
@@ -383,7 +439,9 @@ def stop_recording(run_dir: Path) -> None:  # pragma: no cover
     recorder.main(["stop", str(run_dir / "recording.mp4")])
 
 
-def main(argv: list[str] | None = None) -> int:  # pragma: no cover - needs a browser and the deployed page
+def main(
+    argv: list[str] | None = None,
+) -> int:  # pragma: no cover - needs a browser and the deployed page
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--env", default=e2e_env.DEFAULT_ENV, help="dev only (prod is refused)")
     parser.add_argument("--email", default=e2e_env.TEST_EMAIL)
@@ -392,14 +450,18 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - needs a br
     parser.add_argument(
         "--require-backend",
         action="store_true",
-        help="fail the run when the calculation does not return the expected result (needs the dev API deployed)",
+        help="fail the run when the calculation does not return the expected result "
+        "(needs the dev API deployed)",
     )
     parser.add_argument(
         "--require-live-history",
         action="store_true",
-        help="fail the run when the History section does not reach Live and auto-update (AppSync Events in dev)",
+        help="fail the run when the History section does not reach Live and auto-update "
+        "(AppSync Events in dev)",
     )
-    parser.add_argument("--headless", action="store_true", help="no visible window (not recordable)")
+    parser.add_argument(
+        "--headless", action="store_true", help="no visible window (not recordable)"
+    )
     args = parser.parse_args(argv)
     env = e2e_env.require_dev(args.env)
     password = load_password(e2e_env.secrets_file(env), args.email)
@@ -415,7 +477,8 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - needs a br
         from playwright.sync_api import sync_playwright
     except ImportError:
         print(
-            "playwright is not installed: pip install -r scripts/e2e/requirements-e2e.txt; playwright install chromium",
+            "playwright is not installed: pip install -r scripts/e2e/requirements-e2e.txt; "
+            "playwright install chromium",
             file=sys.stderr,
         )
         return 2

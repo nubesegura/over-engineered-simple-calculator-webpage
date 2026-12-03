@@ -1,8 +1,9 @@
 """Shared canvas of the architecture page: zones and the slots where a scene may place its nodes.
 
-Every scene draws its own nodes (ids carry a scene prefix), but all scenes share these zones, so a node is always
-drawn inside the boundary it really lives in. A zone is shown only while one of its nodes is visible.
-CloudFront and Route 53 are global services; the stacks live in us-east-2 except the certificate stack (us-east-1).
+Every scene draws its own nodes (ids carry a scene prefix), but all scenes share these zones, so a
+node is always drawn inside the boundary it really lives in. A zone is shown only while one of its
+nodes is visible. CloudFront and Route 53 are global services; the stacks live in us-east-2 except
+the certificate stack (us-east-1).
 """
 
 from typing import Any
@@ -12,10 +13,42 @@ NODE = [200, 56]
 
 ZONES: list[dict[str, Any]] = [
     {"id": "out", "x": 10, "y": 10, "w": 180, "h": 800, "label": "Internet and GitHub"},
-    {"id": "other", "x": 198, "y": 10, "w": 180, "h": 800, "label": "Other repositories", "inner": True},
-    {"id": "aws", "x": 386, "y": 10, "w": 1004, "h": 800, "label": "AWS account of the environment (dev or prod)"},
-    {"id": "glob", "x": 398, "y": 44, "w": 236, "h": 560, "label": "Global services", "inner": True},
-    {"id": "use2", "x": 646, "y": 44, "w": 734, "h": 560, "label": "Region us-east-2", "icon": "region", "inner": True},
+    {
+        "id": "other",
+        "x": 198,
+        "y": 10,
+        "w": 180,
+        "h": 800,
+        "label": "Other repositories",
+        "inner": True,
+    },
+    {
+        "id": "aws",
+        "x": 386,
+        "y": 10,
+        "w": 1004,
+        "h": 800,
+        "label": "AWS account of the environment (dev or prod)",
+    },
+    {
+        "id": "glob",
+        "x": 398,
+        "y": 44,
+        "w": 236,
+        "h": 560,
+        "label": "Global services",
+        "inner": True,
+    },
+    {
+        "id": "use2",
+        "x": 646,
+        "y": 44,
+        "w": 734,
+        "h": 560,
+        "label": "Region us-east-2",
+        "icon": "region",
+        "inner": True,
+    },
     {
         "id": "use1",
         "x": 398,

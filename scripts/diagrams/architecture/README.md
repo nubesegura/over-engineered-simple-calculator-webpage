@@ -12,7 +12,7 @@ of every resource of the templates.
 | `stacks.py` | Stacks scene (placement, step texts, links between stacks) and the purpose of every resource of every template, with the node that shows it. |
 | `icons/` | Official AWS Architecture Icons (release 07312025), copied byte for byte from the icon registry; file name = registry key. Never edit, recolour or crop them. |
 | `engine.html` | The scenario animation engine (layout, playback, themes, resource table). Vendored as is; the data is injected. |
-| `build_architecture_page.py` | Checks the data against `templates/stacks.json`, the templates and `scripts/cfn_deploy.py`, and writes the page. |
+| `build.py` | Checks the data against `templates/stacks.json`, the templates and `scripts/cfn_deploy.py`, and writes the page. |
 
 ## Regenerate
 
@@ -20,23 +20,23 @@ From the repository root. Standard library only (the templates are read line by 
 indentation; another shape fails the build):
 
 ```bash
-python scripts/diagrams/architecture/build_architecture_page.py          # writes docs/architecture-scenarios.html
-python scripts/diagrams/architecture/build_architecture_page.py --check  # exit 1 if the committed page is stale
+python scripts/diagrams/architecture/build.py          # writes docs/architecture-scenarios.html
+python scripts/diagrams/architecture/build.py --check  # exit 1 if the committed page is stale
 ```
 
 The build fails (and writes nothing) when a template resource has no row in `stacks.py` (or a row names a resource that
 no longer exists), when the stack links differ from `CONSUMES` in `scripts/cfn_deploy.py` (the templates have no
 exports), when a stack reads one deployed after it, when a step names a node or edge of another scene, when a scene
 passes 14 nodes or 9 steps, when a box text does not fit, when an icon file is missing or unused, or when the data
-holds a 12-digit number, an e-mail address or an ARN with an account. `scripts/tests/test_architecture_page.py` runs
-`--check` in CI.
+holds a 12-digit number, an e-mail address or an ARN with an account. `scripts/tests/test_architecture_page.py` and
+`scripts/tests/test_diagrams.py` run `--check` in CI.
 
 ## When to update
 
 - A resource added, removed or renamed in `templates/`: the build fails until `stacks.py` describes it.
 - A change in `src/auth_bff`, `src/calculator_app/lib`, `scripts/cfn_deploy.py` or the deploy workflows: read the
   changed code and update the captions in `scenes.py`. The build cannot check prose.
-- Set `AS_OF` in `build_architecture_page.py` to the date of the change, run the build, open the page in a browser,
+- Set `AS_OF` in `build.py` to the date of the change, run the build, open the page in a browser,
   look at the changed scenes (light and dark), then commit the sources and the page together.
 
 ## Rules for the data

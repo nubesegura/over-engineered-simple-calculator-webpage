@@ -1,8 +1,8 @@
 """CloudFormation (SAM) deploy and destroy driver of the IAC_TOOL=cloudformation path.
 
-Stacks come from templates/stacks.json in order (auth, cert, auth-bff, frontend), each in its own Region.
-Every stack is deployed through a change set that a guard inspects before it is executed. The workflow
-runs scripts/iac_owner_guard.py first; this script does not repeat that check.
+Stacks come from templates/stacks.json in order (auth, cert, auth-bff, frontend), each in its own
+Region. Every stack is deployed through a change set that a guard inspects before it is executed.
+The workflow runs scripts/iac_owner_guard.py first; this script does not repeat that check.
 
 Command line (credentials from the environment or --profile; run from the repository root):
 
@@ -12,38 +12,43 @@ Command line (credentials from the environment or --profile; run from the reposi
     python scripts/cfn_deploy.py output --env dev|prod --unit auth --key UserPoolId [--profile P]
 
 Exit codes: 0 done; 1 refused or failed (the message says why); 2 bad arguments.
-Printed text hides account IDs (12 digits) and the SUPPORT_EMAIL value; the web bucket name is never printed.
+Printed text hides account IDs (12 digits) and the SUPPORT_EMAIL value; the web bucket name is never
+printed.
 
 deploy     Required variables (names only are validated, values are never printed): ROUTE53_ZONE_ID,
-           SUPPORT_EMAIL, and for prod also WAF_WEB_ACL_ARN. GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT name the
-           change sets. Parameters come from parameters/<env>.json, the stack tags, those variables and the
-           outputs of the producer stacks (read in the producer's Region right before the consumer's change
-           set). At the end it prints COGNITO_USER_POOL_ID, COGNITO_APP_CLIENT_ID and
-           COGNITO_PUBLIC_APP_CLIENT_ID (the public client, no secret).
+           SUPPORT_EMAIL, and for prod also WAF_WEB_ACL_ARN. GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT
+           name the change sets. Parameters come from parameters/<env>.json, the stack tags, those
+           variables and the outputs of the producer stacks (read in the producer's Region right
+           before the consumer's change set). At the end it prints COGNITO_USER_POOL_ID,
+           COGNITO_APP_CLIENT_ID and COGNITO_PUBLIC_APP_CLIENT_ID (the public client, no secret).
            Change-set guard: Add is allowed; Modify only when Replacement is False; Remove, Import,
-           Dynamic and anything unknown are refused; the allow-list of exceptions is empty. A refused change
-           set is printed in full and deleted. Stacks in ROLLBACK_*, DELETE_FAILED, *_IN_PROGRESS and
-           other unexpected states are refused; --disable-rollback is never used.
-           --recover-rollback (dev only) deletes a stack that is in ROLLBACK_COMPLETE, and only that one,
-           then creates it again.
-           --review-only creates the change sets with the same checks, parameter loading, guard and masking,
-           prints the guarded summary of each and never executes one. Every change set is then deleted, and
-           so is the empty REVIEW_IN_PROGRESS shell its creation left, so no stack remains. Producer outputs
-           that do not exist yet are replaced by a placeholder (the printed change set is then indicative).
-           It is not combined with --recover-rollback and it does not attach protection or verify code.
-           --parameters-env (default: the value of --env) picks parameters/<name>.json, the EnvType and
-           env-type tag it must hold, and the variables that are required. Stack names, Regions and the
-           target account still come from --env. Allowed pairs (env, parameters-env): (dev, dev),
-           (prod, prod) and (dev, prod), the last one only with --review-only (rehearsal of prod values).
-           prod also enables termination protection, attaches templates/stack-policy-prod.json (no replace
-           or delete of the user pool, app client, secret, distribution and web bucket) and prints a
-           read-only drift report of the stacks that already exist. The change-set guard refuses every
-           replacement and removal, so a replacement or removal in prod needs a deliberate manual change
-           set outside this script, with a separate authorization. The policy is attached again after each
-           successful stack deploy.
-destroy    dev only. plan lists what exists and the Cognito user count and changes nothing. destroy empties
-           the web bucket (dev only), deletes the stacks in reverse order (frontend, auth-bff, cert, auth)
-           and force-deletes the client secret if it is left pending deletion, so the name can be reused.
+           Dynamic and anything unknown are refused; the allow-list of exceptions is empty. A
+           refused change set is printed in full and deleted. Stacks in ROLLBACK_*, DELETE_FAILED,
+           *_IN_PROGRESS and other unexpected states are refused; --disable-rollback is never used.
+           --recover-rollback (dev only) deletes a stack that is in ROLLBACK_COMPLETE, and only that
+           one, then creates it again.
+           --review-only creates the change sets with the same checks, parameter loading, guard and
+           masking, prints the guarded summary of each and never executes one. Every change set is
+           then deleted, and so is the empty REVIEW_IN_PROGRESS shell its creation left, so no stack
+           remains. Producer outputs that do not exist yet are replaced by a placeholder (the
+           printed change set is then indicative). It is not combined with --recover-rollback and it
+           does not attach protection or verify code.
+           --parameters-env (default: the value of --env) picks parameters/<name>.json, the EnvType
+           and env-type tag it must hold, and the variables that are required. Stack names, Regions
+           and the target account still come from --env. Allowed pairs (env, parameters-env): (dev,
+           dev), (prod, prod) and (dev, prod), the last one only with --review-only (rehearsal of
+           prod values). prod also enables termination protection, attaches
+           templates/stack-policy-prod.json (no replace or delete of the user pool, app client,
+           secret, distribution and web bucket) and prints a read-only drift report of the stacks
+           that already exist. The change-set guard refuses every replacement and removal, so a
+           replacement or removal in prod needs a deliberate manual change set outside this script,
+           with a separate authorization. The policy is attached again after each successful stack
+           deploy.
+destroy    dev only. plan lists what exists and the Cognito user count and changes nothing. destroy
+empties
+           the web bucket (dev only), deletes the stacks in reverse order (frontend, auth-bff, cert,
+           auth) and force-deletes the client secret if it is left pending deletion, so the name can
+           be reused.
 output     Prints one output of one stack, for the later workflow steps.
 """
 
@@ -93,7 +98,9 @@ DELETE_SETTLE_SECONDS = 60
 REVIEW_PLACEHOLDER = "review-only-placeholder"
 NO_CHANGES_MARKERS = ("didn't contain changes", "No updates are to be performed")
 
-OK_TO_DEPLOY = frozenset({"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "IMPORT_COMPLETE"})
+OK_TO_DEPLOY = frozenset(
+    {"CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE", "IMPORT_COMPLETE"}
+)
 TAG_PARAMETERS = {
     "TagTeamOwner": "team-owner",
     "TagProjectName": "project-name",
@@ -147,7 +154,9 @@ def hidden_values(environ: Mapping[str, str]) -> tuple[str, ...]:
 
 def error_label(exc: Exception) -> str:
     """A short, value-free description of an AWS error: the error code, or the exception type."""
-    return error_code(exc) if isinstance(exc, ClientError) and error_code(exc) else type(exc).__name__
+    return (
+        error_code(exc) if isinstance(exc, ClientError) and error_code(exc) else type(exc).__name__
+    )
 
 
 def default_runner(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -161,8 +170,8 @@ def read_utf8(path: Path) -> str:
 def template_parameters(template_text: str) -> dict[str, str | None]:
     """Names of the top-level Parameters of a template and their Default (None when there is none).
 
-    The templates of this repository keep a fixed layout (two-space indentation), so no YAML library is
-    needed (CloudFormation short-form tags such as !Ref do not load with a safe loader).
+    The templates of this repository keep a fixed layout (two-space indentation), so no YAML library
+    is needed (CloudFormation short-form tags such as !Ref do not load with a safe loader).
     """
     names: dict[str, str | None] = {}
     inside = False
@@ -200,8 +209,9 @@ def load_stack_policy() -> dict[str, Any]:
 def guard_changes(changes: list[dict[str, Any]]) -> list[str]:
     """The violations of the change set guard (an empty list means it is safe to execute).
 
-    Add is allowed. Modify is allowed only when Replacement is explicitly False. Everything else (Remove,
-    Import, Dynamic, an unknown action or an unexpected entry) is refused. There are no exceptions.
+    Add is allowed. Modify is allowed only when Replacement is explicitly False. Everything else
+    (Remove, Import, Dynamic, an unknown action or an unexpected entry) is refused. There are no
+    exceptions.
     """
     violations: list[str] = []
     for change in changes:
@@ -241,7 +251,9 @@ class Deployer:
         self.env = env
         self.parameters_env = parameters_env or env
         if (env, self.parameters_env) not in ALLOWED_PARAMETER_PAIRS:
-            raise DeployError(f"--parameters-env {self.parameters_env} is not allowed with --env {env}")
+            raise DeployError(
+                f"--parameters-env {self.parameters_env} is not allowed with --env {env}"
+            )
         self.factory = factory
         self.runner = runner
         self.environ: Mapping[str, str] = os.environ if environ is None else environ
@@ -276,7 +288,9 @@ class Deployer:
                 return None
             raise DeployError(f"cannot describe stack {entry['stack']}: {error_code(exc)}") from exc
         except (BotoCoreError, KeyError) as exc:
-            raise DeployError(f"cannot describe stack {entry['stack']}: {type(exc).__name__}") from exc
+            raise DeployError(
+                f"cannot describe stack {entry['stack']}: {type(exc).__name__}"
+            ) from exc
         if not stacks:
             raise DeployError(f"malformed describe-stacks answer for {entry['stack']}")
         return dict(stacks[0])
@@ -314,9 +328,13 @@ class Deployer:
             raise DeployError(f"{path.name} lacks required keys: {', '.join(missing)}")
         expected = self.parameters_env
         if parameters["EnvType"] != expected:
-            raise DeployError(f"{path.name} has EnvType '{parameters['EnvType']}': it must be '{expected}'")
+            raise DeployError(
+                f"{path.name} has EnvType '{parameters['EnvType']}': it must be '{expected}'"
+            )
         if tags["env-type"] != expected:
-            raise DeployError(f"{path.name} has tag env-type '{tags['env-type']}': it must be '{expected}'")
+            raise DeployError(
+                f"{path.name} has tag env-type '{tags['env-type']}': it must be '{expected}'"
+            )
         return dict(config)
 
     def required_variables(self) -> list[str]:
@@ -333,7 +351,11 @@ class Deployer:
         if not review_only:
             return self.output_of(unit, key)
         stack = self.describe(self.entry_of(unit))
-        outputs = {} if stack is None else {o["OutputKey"]: o["OutputValue"] for o in stack.get("Outputs", [])}
+        outputs = (
+            {}
+            if stack is None
+            else {o["OutputKey"]: o["OutputValue"] for o in stack.get("Outputs", [])}
+        )
         return str(outputs.get(key, REVIEW_PLACEHOLDER))
 
     def stack_parameters(
@@ -351,7 +373,11 @@ class Deployer:
         missing = [n for n, default in declared.items() if n not in values and default is None]
         if missing:
             raise DeployError(f"{entry['template']}: no value for parameters {missing}")
-        return [{"ParameterKey": name, "ParameterValue": values[name]} for name in declared if name in values]
+        return [
+            {"ParameterKey": name, "ParameterValue": values[name]}
+            for name in declared
+            if name in values
+        ]
 
     # -- checks before changes ---------------------------------------------
     def check_hosted_zone(self, config: dict[str, Any]) -> None:
@@ -359,21 +385,26 @@ class Deployer:
         zone_id = self.environ["ROUTE53_ZONE_ID"]
         domain = str(config["Parameters"]["DomainName"])
         try:
-            zone = self.factory("route53", "us-east-1").get_hosted_zone(Id=zone_id)["HostedZone"]["Name"]
+            zone = self.factory("route53", "us-east-1").get_hosted_zone(Id=zone_id)["HostedZone"][
+                "Name"
+            ]
         except (ClientError, BotoCoreError, KeyError) as exc:
-            raise DeployError(f"cannot read the Route 53 hosted zone: {type(exc).__name__}") from exc
+            raise DeployError(
+                f"cannot read the Route 53 hosted zone: {type(exc).__name__}"
+            ) from exc
         zone_name = str(zone).rstrip(".")
         if domain != zone_name and not domain.endswith(f".{zone_name}"):
             raise DeployError(f"the hosted zone ROUTE53_ZONE_ID does not contain the host {domain}")
 
     def artifacts_bucket(self, entry: dict[str, Any]) -> str:
-        """Name of the shared artifacts bucket, from SSM; a missing parameter or bucket stops the deploy."""
+        """Name of the shared artifacts bucket, from SSM; a missing parameter or bucket stops the
+        deploy."""
         region = str(entry["region"])
         try:
             bucket = str(
-                self.factory("ssm", region).get_parameter(Name=self.data["artifactsBucketParameter"])["Parameter"][
-                    "Value"
-                ]
+                self.factory("ssm", region).get_parameter(
+                    Name=self.data["artifactsBucketParameter"]
+                )["Parameter"]["Value"]
             )
         except (ClientError, BotoCoreError, KeyError) as exc:
             raise DeployError(
@@ -383,13 +414,17 @@ class Deployer:
         try:
             self.factory("s3", region).head_bucket(Bucket=bucket)
         except (ClientError, BotoCoreError) as exc:
-            raise DeployError(f"the artifacts bucket from SSM is not reachable ({type(exc).__name__})") from exc
+            raise DeployError(
+                f"the artifacts bucket from SSM is not reachable ({type(exc).__name__})"
+            ) from exc
         return bucket
 
     def verify_certificate(self, arn: str, domain: str) -> None:
         """The certificate must be ISSUED and issued for the environment host (us-east-1)."""
         try:
-            certificate = self.factory("acm", "us-east-1").describe_certificate(CertificateArn=arn)["Certificate"]
+            certificate = self.factory("acm", "us-east-1").describe_certificate(CertificateArn=arn)[
+                "Certificate"
+            ]
         except (ClientError, BotoCoreError, KeyError) as exc:
             raise DeployError(f"cannot describe the certificate: {type(exc).__name__}") from exc
         if certificate.get("Status") != "ISSUED":
@@ -403,9 +438,13 @@ class Deployer:
         try:
             result = self.runner(full)
         except subprocess.TimeoutExpired as exc:
-            raise DeployError(f"{' '.join(full[:2])} timed out after {int(exc.timeout or 0)} seconds") from exc
+            raise DeployError(
+                f"{' '.join(full[:2])} timed out after {int(exc.timeout or 0)} seconds"
+            ) from exc
         if result.returncode != 0:
-            raise DeployError(f"{' '.join(full[:2])} failed: {self.redact(result.stderr.strip())[:1500]}")
+            raise DeployError(
+                f"{' '.join(full[:2])} failed: {self.redact(result.stderr.strip())[:1500]}"
+            )
 
     def package_sam(self, entry: dict[str, Any], bucket: str) -> str:
         """sam build and sam package to the add-on bucket; returns the packaged template text."""
@@ -424,7 +463,9 @@ class Deployer:
                 *common,
             ]
         )
-        prefix = str(self.data["artifactsPrefixPattern"]).format(repository=self.data["repository"], env=self.env)
+        prefix = str(self.data["artifactsPrefixPattern"]).format(
+            repository=self.data["repository"], env=self.env
+        )
         self.run_sam(
             [
                 "sam",
@@ -450,13 +491,16 @@ class Deployer:
         return text
 
     def verify_code(self, entry: dict[str, Any]) -> None:
-        """The deployed function CodeSha256 must equal the SHA-256 of the package that was uploaded."""
+        """The deployed function CodeSha256 must equal the SHA-256 of the package that was
+        uploaded."""
         bucket, _, key = self.code_uri[entry["unit"]].removeprefix("s3://").partition("/")
         region = str(entry["region"])
         try:
             body = self.factory("s3", region).get_object(Bucket=bucket, Key=key)["Body"].read()
             function = self.outputs(entry)["FunctionName"]
-            deployed = self.factory("lambda", region).get_function_configuration(FunctionName=function)["CodeSha256"]
+            deployed = self.factory("lambda", region).get_function_configuration(
+                FunctionName=function
+            )["CodeSha256"]
         except (ClientError, BotoCoreError, KeyError) as exc:
             raise DeployError(f"cannot verify the function code: {type(exc).__name__}") from exc
         expected = base64.b64encode(hashlib.sha256(body).digest()).decode()
@@ -468,7 +512,7 @@ class Deployer:
     def print_failed_events(self, entry: dict[str, Any]) -> None:
         try:
             events = self.cfn(entry).describe_stack_events(StackName=entry["stack"])["StackEvents"]
-        except (ClientError, BotoCoreError, KeyError):
+        except ClientError, BotoCoreError, KeyError:
             return
         for event in events[:40]:
             if str(event.get("ResourceStatus", "")).endswith("_FAILED"):
@@ -486,14 +530,20 @@ class Deployer:
             if status is not None and not status.endswith("_IN_PROGRESS"):
                 if status in expected:
                     return
-                stale = deleting and status != "DELETE_FAILED" and self.monotonic() - start < DELETE_SETTLE_SECONDS
+                stale = (
+                    deleting
+                    and status != "DELETE_FAILED"
+                    and self.monotonic() - start < DELETE_SETTLE_SECONDS
+                )
                 if stale:
                     self.sleep(CHANGE_SET_POLL_SECONDS)
                     continue
                 self.print_failed_events(entry)
                 raise DeployError(f"stack {entry['stack']} ended in {status}")
             self.sleep(POLL_SECONDS)
-        raise DeployError(f"timed out after {int(timeout // 60)} minutes waiting for stack {entry['stack']}")
+        raise DeployError(
+            f"timed out after {int(timeout // 60)} minutes waiting for stack {entry['stack']}"
+        )
 
     def describe_change_set(self, client: Any, stack: str, name: str) -> dict[str, Any]:
         """The change set with every page of Changes (NextToken followed)."""
@@ -517,7 +567,9 @@ class Deployer:
             try:
                 page = self.describe_change_set(client, stack, name)
             except (ClientError, BotoCoreError) as exc:
-                raise DeployError(f"cannot read the change set of {stack}: {type(exc).__name__}") from exc
+                raise DeployError(
+                    f"cannot read the change set of {stack}: {type(exc).__name__}"
+                ) from exc
             status = page.get("Status")
             if status == "CREATE_COMPLETE":
                 return page
@@ -529,13 +581,15 @@ class Deployer:
             self.sleep(CHANGE_SET_POLL_SECONDS)
         raise DeployError(f"timed out waiting for the change set of {stack}")
 
-    def wait_execution(self, entry: dict[str, Any], ref: str, timeout: float, kind: str = "UPDATE") -> None:
+    def wait_execution(
+        self, entry: dict[str, Any], ref: str, timeout: float, kind: str = "UPDATE"
+    ) -> None:
         """Wait until the change set reports that its execution finished.
 
-        `ref` is the change set Id (ARN): CloudFormation can drop the change set of a CREATE once its
-        execution starts, and then the name no longer resolves. If the change set is gone anyway, a CREATE
-        whose stack is already in a CREATE_IN_PROGRESS/CREATE_COMPLETE state moves on to the stack wait;
-        anything else fails closed.
+        `ref` is the change set Id (ARN): CloudFormation can drop the change set of a CREATE once
+        its execution starts, and then the name no longer resolves. If the change set is gone
+        anyway, a CREATE whose stack is already in a CREATE_IN_PROGRESS/CREATE_COMPLETE state moves
+        on to the stack wait; anything else fails closed.
 
         The status of the stack can still show the state before the execution for a moment, so the
         execution status of the change set is the signal; the stack status is checked afterwards.
@@ -549,7 +603,9 @@ class Deployer:
                 gone = kind == "CREATE" and error_label(exc) == "ChangeSetNotFoundException"
                 if gone and self.status(entry) in ("CREATE_IN_PROGRESS", "CREATE_COMPLETE"):
                     return
-                raise DeployError(f"cannot read the execution of {stack}: {type(exc).__name__}") from exc
+                raise DeployError(
+                    f"cannot read the execution of {stack}: {type(exc).__name__}"
+                ) from exc
             if state == "EXECUTE_COMPLETE":
                 return
             if state not in ("EXECUTE_IN_PROGRESS", "AVAILABLE"):
@@ -559,7 +615,8 @@ class Deployer:
         raise DeployError(f"timed out after {int(timeout // 60)} minutes waiting for stack {stack}")
 
     def discard_change_set(self, entry: dict[str, Any], name: str) -> None:
-        """Delete the change set, and the empty REVIEW_IN_PROGRESS shell a refused CREATE leaves behind."""
+        """Delete the change set, and the empty REVIEW_IN_PROGRESS shell a refused CREATE leaves
+        behind."""
         client = self.cfn(entry)
         try:
             client.delete_change_set(StackName=entry["stack"], ChangeSetName=name)
@@ -580,10 +637,15 @@ class Deployer:
         if status in (None, "REVIEW_IN_PROGRESS") or status in OK_TO_DEPLOY:
             return status
         if recover and status == "ROLLBACK_COMPLETE":
-            print(f"{entry['stack']}: ROLLBACK_COMPLETE, deleting this stack to create it again (dev)")
+            print(
+                f"{entry['stack']}: ROLLBACK_COMPLETE, deleting this stack to create it again (dev)"
+            )
             self.delete_stack(entry)
             return None
-        raise DeployError(f"stack {entry['stack']} is in {status}: investigate it (read-only) before deploying again")
+        raise DeployError(
+            f"stack {entry['stack']} is in {status}: investigate it (read-only) before deploying "
+            "again"
+        )
 
     def drift_report(self, entry: dict[str, Any]) -> None:
         """Read-only drift report of an existing prod stack. Problems are reported, not fatal."""
@@ -592,7 +654,9 @@ class Deployer:
             detection = client.detect_stack_drift(StackName=stack)["StackDriftDetectionId"]
             deadline = self.monotonic() + DRIFT_TIMEOUT_SECONDS
             while self.monotonic() < deadline:
-                state = client.describe_stack_drift_detection_status(StackDriftDetectionId=detection)
+                state = client.describe_stack_drift_detection_status(
+                    StackDriftDetectionId=detection
+                )
                 if state["DetectionStatus"] != "DETECTION_IN_PROGRESS":
                     break
                 self.sleep(POLL_SECONDS)
@@ -642,7 +706,9 @@ class Deployer:
         parameters = self.stack_parameters(entry, config, review_only)
         values = {p["ParameterKey"]: p["ParameterValue"] for p in parameters}
         if unit == "frontend" and values["CertificateArn"] != REVIEW_PLACEHOLDER:
-            self.verify_certificate(values["CertificateArn"], str(config["Parameters"]["DomainName"]))
+            self.verify_certificate(
+                values["CertificateArn"], str(config["Parameters"]["DomainName"])
+            )
         run_id = self.environ.get("GITHUB_RUN_ID", str(int(time.time())))
         attempt = self.environ.get("GITHUB_RUN_ATTEMPT", "1")
         name = re.sub(r"[^A-Za-z0-9-]", "-", f"iac-{run_id}-{attempt}-{unit}")[:128]
@@ -658,7 +724,9 @@ class Deployer:
                 Capabilities=CAPABILITIES,
             )
         except (ClientError, BotoCoreError) as exc:
-            raise DeployError(f"cannot create the change set of {stack}: {self.redact(str(exc))[:500]}") from exc
+            raise DeployError(
+                f"cannot create the change set of {stack}: {self.redact(str(exc))[:500]}"
+            ) from exc
         try:
             page = self.wait_change_set(entry, name)
         except DeployError:
@@ -682,7 +750,8 @@ class Deployer:
         print("::endgroup::")
 
     def guard_change_set(self, entry: dict[str, Any], name: str, page: dict[str, Any]) -> None:
-        """Print the changes and apply the guard; a refused change set is printed in full and deleted."""
+        """Print the changes and apply the guard; a refused change set is printed in full and
+        deleted."""
         stack = entry["stack"]
         for change in page["Changes"]:
             detail = change.get("ResourceChange", {})
@@ -699,13 +768,17 @@ class Deployer:
             self.discard_change_set(entry, name)
             raise DeployError(f"the change set guard refused {stack}; the change set was deleted")
 
-    def execute_if_safe(self, entry: dict[str, Any], name: str, page: dict[str, Any], kind: str, ref: str) -> None:
+    def execute_if_safe(
+        self, entry: dict[str, Any], name: str, page: dict[str, Any], kind: str, ref: str
+    ) -> None:
         stack = entry["stack"]
         self.guard_change_set(entry, name, page)
         try:
             self.cfn(entry).execute_change_set(ChangeSetName=ref)
         except (ClientError, BotoCoreError) as exc:
-            raise DeployError(f"cannot execute the change set of {stack}: {type(exc).__name__}") from exc
+            raise DeployError(
+                f"cannot execute the change set of {stack}: {type(exc).__name__}"
+            ) from exc
         timeout = CERT_TIMEOUT_SECONDS if entry["unit"] == "cert" else STACK_TIMEOUT_SECONDS
         self.wait_execution(entry, ref, timeout, kind)
         self.wait_stack(entry, ("CREATE_COMPLETE", "UPDATE_COMPLETE"), timeout)
@@ -717,7 +790,9 @@ class Deployer:
         if recover and review_only:
             raise DeployError("--recover-rollback cannot be combined with --review-only")
         if self.parameters_env != self.env and not review_only:
-            raise DeployError(f"--parameters-env {self.parameters_env} with --env {self.env} needs --review-only")
+            raise DeployError(
+                f"--parameters-env {self.parameters_env} with --env {self.env} needs --review-only"
+            )
         config = self.load_parameters()
         self.check_variables()
         self.check_hosted_zone(config)
@@ -764,16 +839,18 @@ class Deployer:
             errors = result.get("Errors") or []
             if errors:
                 sample = "; ".join(f"{e.get('Key')}: {e.get('Code')}" for e in errors[:5])
-                raise DeployError(f"cannot empty the web bucket: {len(errors)} objects not deleted ({sample})")
+                raise DeployError(
+                    f"cannot empty the web bucket: {len(errors)} objects not deleted ({sample})"
+                )
             removed += len(objects)
 
     def user_count(self, auth: dict[str, Any]) -> str:
         try:
             pool = self.outputs(auth)["UserPoolId"]
-            users = self.factory("cognito-idp", str(auth["region"])).describe_user_pool(UserPoolId=pool)["UserPool"][
-                "EstimatedNumberOfUsers"
-            ]
-        except (DeployError, ClientError, BotoCoreError, KeyError):
+            users = self.factory("cognito-idp", str(auth["region"])).describe_user_pool(
+                UserPoolId=pool
+            )["UserPool"]["EstimatedNumberOfUsers"]
+        except DeployError, ClientError, BotoCoreError, KeyError:
             return "unknown"
         return str(users)
 
@@ -782,7 +859,8 @@ class Deployer:
         return f"sm-{parameters['RegionCode']}-{parameters['Context']}-auth-app-client-{self.env}"
 
     def force_delete_secret(self) -> None:
-        """A secret left pending deletion keeps its name for days: delete it now so it can be recreated."""
+        """A secret left pending deletion keeps its name for days: delete it now so it can be
+        recreated."""
         region = str(self.entry_of("auth")["region"])
         client = self.factory("secretsmanager", region)
         name = self.secret_name()
@@ -803,11 +881,15 @@ class Deployer:
         described = self.describe(entry)
         try:
             if described and described.get("EnableTerminationProtection"):
-                client.update_termination_protection(StackName=stack, EnableTerminationProtection=False)
+                client.update_termination_protection(
+                    StackName=stack, EnableTerminationProtection=False
+                )
                 print("Termination protection turned off (dev)")
             resources = client.list_stack_resources(StackName=stack)["StackResourceSummaries"]
         except (ClientError, BotoCoreError, KeyError) as exc:
-            raise DeployError(f"cannot prepare the deletion of {stack}: {error_label(exc)}") from exc
+            raise DeployError(
+                f"cannot prepare the deletion of {stack}: {error_label(exc)}"
+            ) from exc
         for item in resources:
             physical = item.get("PhysicalResourceId")
             if item["ResourceType"] == "AWS::S3::Bucket" and physical:
@@ -820,16 +902,27 @@ class Deployer:
         if self.env != "dev":
             raise DeployError("destroy is only supported for dev")
         self.load_parameters()
-        present = [(entry, status) for entry in reversed(self.entries) if (status := self.status(entry)) is not None]
+        present = [
+            (entry, status)
+            for entry in reversed(self.entries)
+            if (status := self.status(entry)) is not None
+        ]
         for entry, status in present:
             if status.endswith("_IN_PROGRESS"):
-                raise DeployError(f"stack {entry['stack']} is {status}: wait for it before destroying")
-        print(f"Destroy DEV with CloudFormation: {len(present)} stacks present (reverse deploy order)")
+                raise DeployError(
+                    f"stack {entry['stack']} is {status}: wait for it before destroying"
+                )
+        print(
+            f"Destroy DEV with CloudFormation: {len(present)} stacks present (reverse deploy order)"
+        )
         for entry, status in present:
             print(f"- {entry['stack']} ({status})")
         auth = self.entry_of("auth")
         if any(entry is auth for entry, _ in present):
-            print(f"Cognito users in the pool: {self.user_count(auth)} (all are deleted with the pool)")
+            print(
+                f"Cognito users in the pool: {self.user_count(auth)} (all are deleted with the "
+                "pool)"
+            )
         if mode != "destroy":
             print("Nothing was deleted (mode plan).")
             return

@@ -1,8 +1,9 @@
 """Secret handling for the files of an end-to-end run: redact, then scan.
 
-Playwright records what is typed and every request in its trace, so the trace is redacted after the run (test-user
-password, JWTs, cookie and authorization header values) and the whole run folder is scanned again afterwards.
-The summary only says which kinds of secret were found and in which file; it never prints a value.
+Playwright records what is typed and every request in its trace, so the trace is redacted after the
+run (test-user password, JWTs, cookie and authorization header values) and the whole run folder is
+scanned again afterwards. The summary only says which kinds of secret were found and in which file;
+it never prints a value.
 """
 
 from __future__ import annotations
@@ -14,25 +15,36 @@ from pathlib import Path
 
 JWT = re.compile(rb"eyJ[\w-]{10,}\.[\w-]+\.[\w-]*")
 ACCOUNT_ID = re.compile(rb"(?<![\w.-])\d{12}(?![\w.-])")
-# Header objects in a Playwright trace: {"name":"Set-Cookie","value":"..."} or Sec-WebSocket-Protocol
+# Header objects in a Playwright trace: {"name":"Set-Cookie","value":"..."} or
+# Sec-WebSocket-Protocol
 SECRET_HEADER = re.compile(
     rb'("name":"(?:[Ss]et-)?[Cc]ookie"|"name":"[Aa]uthorization"|"name":"[Ss]ec-[Ww]eb[Ss]ocket-[Pp]rotocol")'
     rb'(,"value":")[^"]*(")'
 )
 COOKIE_PAIR = re.compile(rb"(?i)((?:refresh|id|access)[\w-]*token=)[^;\s\"]+")
-# A parameter named exactly `token` in a URL query (after ?, & or ;, JSON-escaped ampersand, `%3D` for the equals).
-# `csrf_token=`, `next_page_token=` or `foo.token=` do not match: the name must follow the query delimiter.
+# A parameter named exactly `token` in a URL query (after ?, & or ;, JSON-escaped ampersand, `%3D`
+# for the equals).
+# `csrf_token=`, `next_page_token=` or `foo.token=` do not match: the name must follow the query
+# delimiter.
 _TOKEN_PARAM = rb"((?:[?&;]|\\u0026)token(?:=|%3[dD]))"
 TOKEN_QUERY = re.compile(rb"(?i)" + _TOKEN_PARAM + rb"(?!<redacted>)")
 TOKEN_VALUE = re.compile(rb"(?i)" + _TOKEN_PARAM + rb"[^&;\s\"'\\]+")
 # AppSync Events WebSocket auth subprotocol: `header-<base64url({host, Authorization})>`.
 HEADER_SUBPROTOCOL = re.compile(rb"(?<![\w-])header-(?!<redacted>)[A-Za-z0-9_-]{20,}")
 # AppSync Events real-time WebSocket and GraphQL HTTPS endpoint URLs.
-APPSYNC_REALTIME_URL = re.compile(rb"wss?://[A-Za-z0-9.-]*\.appsync-realtime-api\.[A-Za-z0-9.-]+(?:/[^\s\"'<>\\]*)?")
-APPSYNC_API_URL = re.compile(rb"https?://[A-Za-z0-9.-]*\.appsync-api\.[A-Za-z0-9.-]+(?:/[^\s\"'<>\\]*)?")
+APPSYNC_REALTIME_URL = re.compile(
+    rb"wss?://[A-Za-z0-9.-]*\.appsync-realtime-api\.[A-Za-z0-9.-]+(?:/[^\s\"'<>\\]*)?"
+)
+APPSYNC_API_URL = re.compile(
+    rb"https?://[A-Za-z0-9.-]*\.appsync-api\.[A-Za-z0-9.-]+(?:/[^\s\"'<>\\]*)?"
+)
 # AI Assistant custom domain and regional API Gateway endpoint URLs.
-AI_API_URL = re.compile(rb"(?i)https?://ai\.over-engineered-simple-calculator\.[A-Za-z0-9.-]+(?:/[^\s\"'<>\\]*)?")
-AI_EXECUTE_API_URL = re.compile(rb"(?i)https?://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com(?:/[^\s\"'<>\\]*)?")
+AI_API_URL = re.compile(
+    rb"(?i)https?://ai\.over-engineered-simple-calculator\.[A-Za-z0-9.-]+(?:/[^\s\"'<>\\]*)?"
+)
+AI_EXECUTE_API_URL = re.compile(
+    rb"(?i)https?://[a-z0-9]+\.execute-api\.[a-z0-9-]+\.amazonaws\.com(?:/[^\s\"'<>\\]*)?"
+)
 RESOURCES_PREFIX = "resources/"
 TEXT_SUFFIXES = {".log", ".json", ".jsonl", ".txt", ".trace", ".network", ".md"}
 PLACEHOLDER = b"<redacted>"
@@ -43,7 +55,8 @@ AI_API_PLACEHOLDER = b"https://<redacted-ai-api>"
 
 
 def redact_bytes(data: bytes, passwords: list[str]) -> bytes:
-    """Mask passwords, JWTs, headers, token cookies, `token=` query values and AppSync `header-` subprotocols."""
+    """Mask passwords, JWTs, headers, token cookies, `token=` query values and AppSync `header-`
+    subprotocols."""
     for password in passwords:
         if password:
             data = data.replace(password.encode("utf-8"), b"<password>")
@@ -69,7 +82,10 @@ def _mask_credentials(data: bytes) -> bytes:
 def redact_trace(trace_zip: Path, passwords: list[str]) -> None:
     """Rewrite the trace zip with every member redacted."""
     temp = trace_zip.with_suffix(".redacting")
-    with zipfile.ZipFile(trace_zip) as source, zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as target:
+    with (
+        zipfile.ZipFile(trace_zip) as source,
+        zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as target,
+    ):
         for member in source.infolist():
             target.writestr(member.filename, redact_bytes(source.read(member), passwords))
     shutil.move(temp, trace_zip)
@@ -93,7 +109,8 @@ def secret_kinds(data: bytes, passwords: list[str]) -> list[str]:
 
 
 def contains_leaked_secret(text: str, passwords: list[str] | None = None) -> bool:
-    """True when `text` still carries an unredacted password, JWT, `token=`, auth header or `header-` subprotocol."""
+    """True when `text` still carries an unredacted password, JWT, `token=`, auth header or
+    `header-` subprotocol."""
     return bool(secret_kinds(text.encode("utf-8"), passwords or []))
 
 
@@ -111,7 +128,8 @@ def _members(path: Path) -> list[tuple[str, bytes]]:
 
 
 def scan_folder(folder: Path, passwords: list[str]) -> dict[str, list[str]]:
-    """Map file (or zip member) -> kinds of secret found, for every text file and zip under the folder."""
+    """Map file (or zip member) -> kinds of secret found, for every text file and zip under the
+    folder."""
     found: dict[str, list[str]] = {}
     for path in sorted(folder.rglob("*")):
         if not path.is_file():

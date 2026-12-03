@@ -1,4 +1,4 @@
-"""Helpers shared by the scripts of the CloudFormation path: stack list, AWS clients, error codes."""
+"""Helpers shared by the CloudFormation path scripts: stack list, AWS clients, error codes."""
 
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ class ConfigError(Exception):
 def make_client_factory(profile: str | None = None) -> ClientFactory:
     """Real boto3 clients with bounded timeouts and standard retries."""
     session = boto3.Session(profile_name=profile)
-    config = Config(retries={"mode": "standard", "max_attempts": 5}, connect_timeout=5, read_timeout=60)
+    config = Config(
+        retries={"mode": "standard", "max_attempts": 5}, connect_timeout=5, read_timeout=60
+    )
 
     def factory(service: str, region: str) -> Any:
         return session.client(service, region_name=region, config=config)
@@ -48,7 +50,9 @@ def is_missing_stack(exc: ClientError) -> bool:
     return error_code(exc) == "ValidationError" and "does not exist" in error_message(exc)
 
 
-def load_stacks(env: str, stacks_file: Path = STACKS_FILE) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def load_stacks(
+    env: str, stacks_file: Path = STACKS_FILE
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The whole stacks.json and the ordered stack entries of one environment."""
     try:
         data = json.loads(stacks_file.read_text(encoding="utf-8"))

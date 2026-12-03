@@ -39,7 +39,9 @@ class Clock:
         return self.now
 
 
-def resource(logical: str, kind: str, physical: str, status: str = "CREATE_COMPLETE") -> dict[str, str]:
+def resource(
+    logical: str, kind: str, physical: str, status: str = "CREATE_COMPLETE"
+) -> dict[str, str]:
     return {
         "LogicalResourceId": logical,
         "ResourceType": kind,
@@ -102,7 +104,9 @@ class FakeCfn:
                     "StackName": StackName,
                     "StackStatus": stack["status"],
                     "EnableTerminationProtection": stack["protection"],
-                    "Outputs": [{"OutputKey": k, "OutputValue": v} for k, v in stack["outputs"].items()],
+                    "Outputs": [
+                        {"OutputKey": k, "OutputValue": v} for k, v in stack["outputs"].items()
+                    ],
                 }
             ]
         }
@@ -128,7 +132,10 @@ class FakeCfn:
             ],
         )
         self.change_sets[(name, kwargs["ChangeSetName"])] = {"changes": changes}
-        change_set_id = f"arn:aws:cloudformation:{self.region}:000000000000:changeSet/{kwargs['ChangeSetName']}/{name}"
+        change_set_id = (
+            f"arn:aws:cloudformation:{self.region}:000000000000:"
+            f"changeSet/{kwargs['ChangeSetName']}/{name}"
+        )
         self.change_set_ids[change_set_id] = (name, kwargs["ChangeSetName"])
         return {"Id": change_set_id, "StackId": f"stack/{name}"}
 
@@ -140,11 +147,15 @@ class FakeCfn:
             raise client_error("ValidationError", "StackName is required with a change set name")
         return StackName, ChangeSetName
 
-    def describe_change_set(self, ChangeSetName: str, StackName: str | None = None, **kwargs: str) -> dict[str, Any]:
+    def describe_change_set(
+        self, ChangeSetName: str, StackName: str | None = None, **kwargs: str
+    ) -> dict[str, Any]:
         by_id = ChangeSetName in self.change_set_ids
         stack_name, change_set = self.resolve(StackName, ChangeSetName)
         if not by_id and stack_name in self.consumed:
-            raise client_error("ChangeSetNotFoundException", "ChangeSet does not exist", "DescribeChangeSet")
+            raise client_error(
+                "ChangeSetNotFoundException", "ChangeSet does not exist", "DescribeChangeSet"
+            )
         if stack_name in self.change_set_state:
             status, reason = self.change_set_state[stack_name]
             return {"Status": status, "StatusReason": reason, "Changes": []}
@@ -175,7 +186,9 @@ class FakeCfn:
             return "EXECUTE_IN_PROGRESS"
         return "EXECUTE_FAILED" if stack in self.failed_execution else "EXECUTE_COMPLETE"
 
-    def execute_change_set(self, ChangeSetName: str, StackName: str | None = None) -> dict[str, Any]:
+    def execute_change_set(
+        self, ChangeSetName: str, StackName: str | None = None
+    ) -> dict[str, Any]:
         stack_name, change_set = self.resolve(StackName, ChangeSetName)
         self.log.append(("execute_change_set", stack_name))
         stack = self.stacks[stack_name]
@@ -209,7 +222,9 @@ class FakeCfn:
             self.stacks.pop(StackName, None)
         return {}
 
-    def update_termination_protection(self, StackName: str, EnableTerminationProtection: bool) -> dict[str, Any]:
+    def update_termination_protection(
+        self, StackName: str, EnableTerminationProtection: bool
+    ) -> dict[str, Any]:
         self.log.append(("termination_protection", StackName, str(EnableTerminationProtection)))
         self.stacks[StackName]["protection"] = EnableTerminationProtection
         return {}

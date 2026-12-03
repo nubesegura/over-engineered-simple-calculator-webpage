@@ -42,7 +42,9 @@ class Pool:
         assert kwargs["MessageAction"] == "SUPPRESS"
         self.users.add(kwargs["Username"])
 
-    def admin_set_user_password(self, UserPoolId: str, Username: str, Password: str, Permanent: bool) -> None:
+    def admin_set_user_password(
+        self, UserPoolId: str, Username: str, Password: str, Permanent: bool
+    ) -> None:
         assert Permanent
         self.passwords[Username] = Password
 
@@ -50,7 +52,7 @@ class Pool:
         self.users.discard(Username)
 
 
-# --- environment ------------------------------------------------------------------------------------------------
+# --- environment ----------------------------------------------------------------------------------
 
 
 def test_prod_is_refused() -> None:
@@ -73,21 +75,26 @@ def test_site_url_reads_the_dev_parameters() -> None:
     assert url.startswith("https://") and url.endswith("/") and ".dev." in url
 
 
-# --- test user ----------------------------------------------------------------------------------------------------
+# --- test user ------------------------------------------------------------------------------------
 
 
 def test_generated_password_meets_the_pool_policy() -> None:
     password = create_test_user.generate_password()
     assert len(password) == create_test_user.PASSWORD_LENGTH
     assert any(c.islower() for c in password) and any(c.isupper() for c in password)
-    assert any(c.isdigit() for c in password) and any(c in create_test_user.SYMBOLS for c in password)
+    assert any(c.isdigit() for c in password) and any(
+        c in create_test_user.SYMBOLS for c in password
+    )
 
 
 def test_ensure_user_creates_once_and_is_idempotent(tmp_path: Path) -> None:
     pool, file = Pool(), tmp_path / ".secrets" / "test-users-dev.json"
     assert create_test_user.ensure_user(pool, "pool", "a@example.com", file) is True
     assert create_test_user.ensure_user(pool, "pool", "a@example.com", file) is False
-    assert json.loads(file.read_text(encoding="utf-8"))["a@example.com"] == pool.passwords["a@example.com"]
+    assert (
+        json.loads(file.read_text(encoding="utf-8"))["a@example.com"]
+        == pool.passwords["a@example.com"]
+    )
     if os.name != "nt":
         assert file.stat().st_mode & 0o777 == 0o600
 
@@ -109,7 +116,9 @@ def test_delete_user_removes_pool_user_and_file_entry(tmp_path: Path) -> None:
 def test_pool_id_from_stack() -> None:
     class Cfn:
         def describe_stacks(self, StackName: str) -> dict[str, Any]:
-            return {"Stacks": [{"Outputs": [{"OutputKey": "UserPoolId", "OutputValue": "us-east-2_x"}]}]}
+            return {
+                "Stacks": [{"Outputs": [{"OutputKey": "UserPoolId", "OutputValue": "us-east-2_x"}]}]
+            }
 
     class Session:
         def client(self, name: str) -> Cfn:
@@ -129,7 +138,7 @@ def test_pool_id_from_stack() -> None:
         create_test_user.pool_id_from_stack(EmptySession(), "s")
 
 
-# --- secret guard and redaction ---------------------------------------------------------------------------------
+# --- secret guard and redaction -------------------------------------------------------------------
 
 
 def test_run_log_refuses_secrets(tmp_path: Path) -> None:
@@ -139,12 +148,16 @@ def test_run_log_refuses_secrets(tmp_path: Path) -> None:
             e2e_log.write_line(log, ["01", "step", "ok", value], [PASSWORD])
     assert not log.exists()
     line = e2e_log.write_line(log, ["01", "step", "ok", "fine"], [PASSWORD])
-    assert line.endswith("| 01 | step | ok | fine") and log.read_text(encoding="utf-8").count("\n") == 1
+    assert (
+        line.endswith("| 01 | step | ok | fine")
+        and log.read_text(encoding="utf-8").count("\n") == 1
+    )
 
 
 def test_redact_bytes_masks_password_jwt_and_headers() -> None:
     raw = (
-        f'{{"value":"{PASSWORD}"}} {JWT} {{"name":"Set-Cookie","value":"refresh_token=abc123; Secure"}} '
+        f'{{"value":"{PASSWORD}"}} {JWT} {{"name":"Set-Cookie","value":"refresh_token=abc123; '
+        'Secure"} '
         '{"name":"authorization","value":"Bearer x"} {"name":"Authorization","value":"Bearer y"}'
     ).encode()
     out = e2e_redact.redact_bytes(raw, [PASSWORD])
@@ -158,7 +171,10 @@ def test_redact_trace_rewrites_every_member_and_scan_finds_nothing(tmp_path: Pat
     with zipfile.ZipFile(trace, "w") as archive:
         archive.writestr("0-trace.trace", f'fill "{PASSWORD}"')
         archive.writestr("0-trace.network", f'{{"name":"Cookie","value":"id_token={JWT}"}}')
-    assert set(e2e_redact.scan_folder(tmp_path, [PASSWORD])) == {"trace.zip!0-trace.trace", "trace.zip!0-trace.network"}
+    assert set(e2e_redact.scan_folder(tmp_path, [PASSWORD])) == {
+        "trace.zip!0-trace.trace",
+        "trace.zip!0-trace.network",
+    }
     e2e_redact.redact_trace(trace, [PASSWORD])
     assert e2e_redact.scan_folder(tmp_path, [PASSWORD]) == {}
     with zipfile.ZipFile(trace) as archive:
@@ -173,7 +189,7 @@ def test_scan_reports_kinds_without_values(tmp_path: Path) -> None:
     assert PASSWORD not in json.dumps(found)
 
 
-# --- driver helpers ----------------------------------------------------------------------------------------------
+# --- driver helpers -------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -248,22 +264,33 @@ def test_socket_tracker_counts_open_and_closed() -> None:
 
 
 def test_token_search_detects_planted_fake_token() -> None:
-    """Self-test: the leak search must flag a planted token in the console lines and in a run folder."""
+    """Self-test: the leak search must flag a planted token in the console lines and in a run
+    folder."""
     planted_url = f"wss://ws.example.invalid/dev?token={JWT}"
-    assert set(web_driver.console_leaks(["connected", planted_url], [PASSWORD])) == {"jwt", "token-query"}
-    assert set(web_driver.console_leaks(["opening wss://ws.example.invalid/dev?token=abc"], [])) == {"token-query"}
+    assert set(web_driver.console_leaks(["connected", planted_url], [PASSWORD])) == {
+        "jwt",
+        "token-query",
+    }
+    assert set(
+        web_driver.console_leaks(["opening wss://ws.example.invalid/dev?token=abc"], [])
+    ) == {"token-query"}
     assert web_driver.console_leaks(["Connected", "Result: 42"], [PASSWORD]) == []
 
 
 def test_token_search_in_run_folder_and_redacted_value(tmp_path: Path) -> None:
-    (tmp_path / "console.log").write_text("GET wss://ws.example.invalid/dev?token=fake-value", encoding="utf-8")
+    (tmp_path / "console.log").write_text(
+        "GET wss://ws.example.invalid/dev?token=fake-value", encoding="utf-8"
+    )
     assert e2e_redact.scan_folder(tmp_path, []) == {"console.log": ["token-query"]}
     (tmp_path / "console.log").write_text("Set-Cookie: idtoken=<redacted>", encoding="utf-8")
     assert e2e_redact.scan_folder(tmp_path, []) == {}
 
 
 def test_redact_masks_query_token_and_scan_passes() -> None:
-    raw = f'{{"url":"wss://ws.example.invalid/dev?a=1&token={JWT}&b=2"}} x?token%3Dabc \u0026token=def'.encode()
+    raw = (
+        f'{{"url":"wss://ws.example.invalid/dev?a=1&token={JWT}&b=2"}} '
+        "x?token%3Dabc \u0026token=def"
+    ).encode()
     masked = e2e_redact.redact_bytes(raw, [])
     assert JWT.encode() not in masked and b"abc" not in masked and b"def" not in masked
     assert b"token=<redacted>&b=2" in masked
@@ -287,7 +314,9 @@ def test_scan_skips_trace_resources_but_scans_events(tmp_path: Path) -> None:
 
 
 def test_run_dir_name_is_utc() -> None:
-    assert web_driver.run_dir_name(datetime(2026, 10, 25, 3, 4, 5, tzinfo=UTC)) == "2026-10-25-030405"
+    assert (
+        web_driver.run_dir_name(datetime(2026, 10, 25, 3, 4, 5, tzinfo=UTC)) == "2026-10-25-030405"
+    )
 
 
 def test_load_password(tmp_path: Path) -> None:
@@ -312,7 +341,7 @@ def test_recorder_logs_checks_and_saves(tmp_path: Path) -> None:
         rec.log("typed", "ok", PASSWORD)
 
 
-# --- log collector -----------------------------------------------------------------------------------------------
+# --- log collector --------------------------------------------------------------------------------
 
 
 def test_sanitize_masks_and_reports() -> None:
@@ -322,7 +351,12 @@ def test_sanitize_masks_and_reports() -> None:
 
 
 def test_error_lines_detects_levels() -> None:
-    lines = ['{"level": "ERROR", "message": "x"}', '{"level":"INFO"}', "[ERROR] boom", '{"log_level":"ERROR"}']
+    lines = [
+        '{"level": "ERROR", "message": "x"}',
+        '{"level":"INFO"}',
+        "[ERROR] boom",
+        '{"log_level":"ERROR"}',
+    ]
     assert len(collect_logs.error_lines(lines)) == 3
 
 
@@ -344,16 +378,26 @@ def test_read_events_follows_pages() -> None:
 def test_build_summary_checks(tmp_path: Path) -> None:
     window = (datetime(2026, 10, 25, tzinfo=UTC), datetime(2026, 10, 25, 1, tzinfo=UTC))
     events = [{"timestamp": 0, "message": "ok"}]
-    ok = collect_logs.build_summary(events, ["ok"], [], {"a": "OK", "b": "INSUFFICIENT_DATA"}, window, "g")
+    ok = collect_logs.build_summary(
+        events, ["ok"], [], {"a": "OK", "b": "INSUFFICIENT_DATA"}, window, "g"
+    )
     assert ok["passed"] is True
     bad = collect_logs.build_summary(
         events, ['{"level":"ERROR"}'], ["jwt"], {"a": "ALARM", "b": "NOT_FOUND"}, window, "g"
     )
     assert bad["passed"] is False and not any(
         bad["checks"][k]
-        for k in ("no secrets in logs", "no ERROR lines in the BFF logs", "both alarms exist", "no alarm in ALARM")
+        for k in (
+            "no secrets in logs",
+            "no ERROR lines in the BFF logs",
+            "both alarms exist",
+            "no alarm in ALARM",
+        )
     )
-    assert collect_logs.build_summary([], [], [], {}, window, "g")["checks"]["BFF logs present"] is False
+    assert (
+        collect_logs.build_summary([], [], [], {}, window, "g")["checks"]["BFF logs present"]
+        is False
+    )
 
 
 def test_write_jsonl_sanitizes(tmp_path: Path) -> None:
@@ -361,7 +405,11 @@ def test_write_jsonl_sanitizes(tmp_path: Path) -> None:
     messages, found = collect_logs.write_jsonl(
         path, [{"timestamp": 1000, "logStreamName": "s", "message": f"pw {PASSWORD}\n"}], [PASSWORD]
     )
-    assert found == ["password"] and PASSWORD not in path.read_text(encoding="utf-8") and messages == ["pw <password>"]
+    assert (
+        found == ["password"]
+        and PASSWORD not in path.read_text(encoding="utf-8")
+        and messages == ["pw <password>"]
+    )
 
 
 def test_alarm_states_marks_missing() -> None:
@@ -372,10 +420,12 @@ def test_alarm_states_marks_missing() -> None:
     assert collect_logs.alarm_states(Cw(), ["a", "b"]) == {"a": "OK", "b": "NOT_FOUND"}
 
 
-# --- live history redaction and E2E helpers ----------------------------------------------------------------------
+# --- live history redaction and E2E helpers -------------------------------------------------------
 
 FAKE_HEADER_SUBPROTOCOL = "header-eyJob3N0IjoiZXhhbXBsZSIsIkF1dGhvcml6YXRpb24iOiJ0b2tlbiJ9"
-FAKE_APPSYNC_REALTIME_URL = "wss://example.appsync-realtime-api.us-east-2.amazonaws.com/event/realtime"
+FAKE_APPSYNC_REALTIME_URL = (
+    "wss://example.appsync-realtime-api.us-east-2.amazonaws.com/event/realtime"
+)
 FAKE_APPSYNC_API_URL = "https://example.appsync-api.us-east-2.amazonaws.com/graphql"
 
 
@@ -383,7 +433,8 @@ def test_redact_sensitive_and_contains_leaked_secret_for_appsync_header_subproto
     raw = (
         f"subprotocols=['aws-appsync-event-ws', '{FAKE_HEADER_SUBPROTOCOL}'] "
         f"url={FAKE_APPSYNC_REALTIME_URL} graphql={FAKE_APPSYNC_API_URL} "
-        f'{{"name":"Sec-WebSocket-Protocol","value":"aws-appsync-event-ws, {FAKE_HEADER_SUBPROTOCOL}"}}'
+        '{"name":"Sec-WebSocket-Protocol","value":"aws-appsync-event-ws, '
+        f'{FAKE_HEADER_SUBPROTOCOL}"}}'
     )
     assert e2e_redact.contains_leaked_secret(raw) is True
     assert "appsync-header-subprotocol" in e2e_redact.secret_kinds(raw.encode("utf-8"), [])
@@ -398,12 +449,16 @@ def test_redact_sensitive_and_contains_leaked_secret_for_appsync_header_subproto
 
 
 def test_console_leaks_and_scan_folder_flag_raw_header_subprotocol(tmp_path: Path) -> None:
-    assert web_driver.console_leaks([f"ws {FAKE_HEADER_SUBPROTOCOL}"], []) == ["appsync-header-subprotocol"]
+    assert web_driver.console_leaks([f"ws {FAKE_HEADER_SUBPROTOCOL}"], []) == [
+        "appsync-header-subprotocol"
+    ]
     assert web_driver.console_leaks(["ws header-<redacted>", "header-short"], []) == []
 
     net_file = tmp_path / "0-trace.network"
     net_file.write_text(f"protocols: {FAKE_HEADER_SUBPROTOCOL}", encoding="utf-8")
-    assert e2e_redact.scan_folder(tmp_path, []) == {"0-trace.network": ["appsync-header-subprotocol"]}
+    assert e2e_redact.scan_folder(tmp_path, []) == {
+        "0-trace.network": ["appsync-header-subprotocol"]
+    }
     net_file.write_bytes(e2e_redact.redact_bytes(net_file.read_bytes(), []))
     assert e2e_redact.scan_folder(tmp_path, []) == {}
 

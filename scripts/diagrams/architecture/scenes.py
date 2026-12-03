@@ -9,7 +9,7 @@ sources and what was left out.
 
 from typing import Any
 
-from layout import OTH, OUT, U1, U2, G
+from architecture.layout import OTH, OUT, U1, U2, G
 
 NODES: dict[str, dict[str, Any]] = {}
 EDGES: dict[str, dict[str, Any]] = {}
@@ -22,7 +22,16 @@ def begin(scene_id: str) -> None:
     _scene = scene_id
 
 
-def node(nid: str, slot: dict[str, int], kind: str, icon: str, title: str, sub: str, detail: str, **kw: Any) -> None:
+def node(
+    nid: str,
+    slot: dict[str, int],
+    kind: str,
+    icon: str,
+    title: str,
+    sub: str,
+    detail: str,
+    **kw: Any,
+) -> None:
     if nid in NODES:
         raise ValueError(f"duplicate node {nid}")
     NODES[nid] = {
@@ -47,10 +56,21 @@ def edge(eid: str, a: str, b: str, kind: str, label: str = "", **kw: Any) -> Non
 
 
 def scene(
-    tab: str, desc: str, steps: list[dict[str, Any]], late: tuple[str, ...] = (), start: dict[str, Any] | None = None
+    tab: str,
+    desc: str,
+    steps: list[dict[str, Any]],
+    late: tuple[str, ...] = (),
+    start: dict[str, Any] | None = None,
 ) -> None:
     SCENES.append(
-        {"id": _scene, "tab": tab, "desc": desc, "steps": steps, "late": list(late), "startDelta": start or {}}
+        {
+            "id": _scene,
+            "tab": tab,
+            "desc": desc,
+            "steps": steps,
+            "late": list(late),
+            "startDelta": start or {},
+        }
     )
 
 
@@ -72,7 +92,17 @@ OWNER = "The owner of the project. Receives the alert e-mails (address in the Gi
 # =====================================================================================================
 begin("load")
 node("l_browser", OUT(300), "client", "client-light", "Browser", "opens the page", BROWSER)
-node("l_waf", OTH(440), "edge", "waf", "Shared WAF", "web ACL, by ARN", WAF, badge="PROD ONLY", bk="info")
+node(
+    "l_waf",
+    OTH(440),
+    "edge",
+    "waf",
+    "Shared WAF",
+    "web ACL, by ARN",
+    WAF,
+    badge="PROD ONLY",
+    bk="info",
+)
 node(
     "l_r53",
     G(120),
@@ -102,8 +132,21 @@ node(
     "Certificate of the environment domain (cert stack, us-east-1, because CloudFront only accepts certificates from there). Validated by DNS in the existing zone; renews by itself while the validation record stays.",
 )
 edge("l_br_r53", "l_browser", "l_r53", "call", "DNS", fromSide="t", toSide="l", labelAt=0.8)
-edge("l_br_cf", "l_browser", "l_cf", "call", "HTTPS", fromSide="r", toSide="l", fromAt=0.6, toAt=0.6, labelAt=0.25)
-edge("l_waf_cf", "l_waf", "l_cf", "event", "web ACL", fromSide="r", toSide="b", toAt=0.3, labelAt=0.3)
+edge(
+    "l_br_cf",
+    "l_browser",
+    "l_cf",
+    "call",
+    "HTTPS",
+    fromSide="r",
+    toSide="l",
+    fromAt=0.6,
+    toAt=0.6,
+    labelAt=0.25,
+)
+edge(
+    "l_waf_cf", "l_waf", "l_cf", "event", "web ACL", fromSide="r", toSide="b", toAt=0.3, labelAt=0.3
+)
 edge(
     "l_acm_cf",
     "l_acm",
@@ -174,7 +217,8 @@ node(
     "cloudfront",
     "CloudFront",
     "/auth/* behavior",
-    CF + " The /auth/* behavior uses the managed CachingDisabled policy and forwards all viewer headers except Host.",
+    CF
+    + " The /auth/* behavior uses the managed CachingDisabled policy and forwards all viewer headers except Host.",
 )
 node("s_bff", U2(0, 300), "compute", "lambda-function", "BFF function", "function URL, IAM", BFF)
 node("s_sec", U2(1, 120), "data", "secrets-manager", "Secrets Manager", "app client secret", SEC)
@@ -190,7 +234,9 @@ node(
 )
 edge("s_br_cf", "s_browser", "s_cf", "call", "POST /auth/*", fromSide="r", toSide="l", labelAt=0.3)
 edge("s_cf_bff", "s_cf", "s_bff", "call", "", fromSide="r", toSide="l")
-edge("s_bff_sec", "s_bff", "s_sec", "call", "GetSecretValue", fromSide="t", toSide="l", labelAt=0.75)
+edge(
+    "s_bff_sec", "s_bff", "s_sec", "call", "GetSecretValue", fromSide="t", toSide="l", labelAt=0.75
+)
 edge("s_bff_cog", "s_bff", "s_cog", "call", "InitiateAuth", fromSide="r", toSide="l", labelAt=0.5)
 edge("s_bff_logs", "s_bff", "s_logs", "data", "log line", fromSide="b", toSide="t", labelAt=0.5)
 scene(
@@ -298,12 +344,71 @@ node(
 node("a_cf", G(300), "edge", "cloudfront", "CloudFront", "/auth/refresh", CF)
 node("a_bff", U2(0, 300), "compute", "lambda-function", "BFF function", "token renewal", BFF)
 node("a_cog", U2(2, 130), "auth", "cognito", "Cognito pool", "token issuer", COG)
-edge("a_br_r53", "a_browser", "a_r53", "call", "DNS", fromSide="t", toSide="l", fromAt=0.85, labelAt=0.85)
-edge("a_br_rest", "a_browser", "a_rest", "call", "Bearer", fromSide="t", toSide="l", fromAt=0.6, labelAt=0.85)
-edge("a_br_ws", "a_browser", "a_ws", "call", "wss", fromSide="t", toSide="l", fromAt=0.35, labelAt=0.8)
-edge("a_br_appsync", "a_browser", "a_appsync", "call", "token", fromSide="b", toSide="l", fromAt=0.4, labelAt=0.8)
-edge("a_br_ai", "a_browser", "a_ai", "call", "Bearer", fromSide="b", toSide="l", fromAt=0.15, labelAt=0.85)
-edge("a_rest_cog", "a_rest", "a_cog", "event", "trusts this pool", fromSide="r", toSide="l", labelAt=0.5)
+edge(
+    "a_br_r53",
+    "a_browser",
+    "a_r53",
+    "call",
+    "DNS",
+    fromSide="t",
+    toSide="l",
+    fromAt=0.85,
+    labelAt=0.85,
+)
+edge(
+    "a_br_rest",
+    "a_browser",
+    "a_rest",
+    "call",
+    "Bearer",
+    fromSide="t",
+    toSide="l",
+    fromAt=0.6,
+    labelAt=0.85,
+)
+edge(
+    "a_br_ws",
+    "a_browser",
+    "a_ws",
+    "call",
+    "wss",
+    fromSide="t",
+    toSide="l",
+    fromAt=0.35,
+    labelAt=0.8,
+)
+edge(
+    "a_br_appsync",
+    "a_browser",
+    "a_appsync",
+    "call",
+    "token",
+    fromSide="b",
+    toSide="l",
+    fromAt=0.4,
+    labelAt=0.8,
+)
+edge(
+    "a_br_ai",
+    "a_browser",
+    "a_ai",
+    "call",
+    "Bearer",
+    fromSide="b",
+    toSide="l",
+    fromAt=0.15,
+    labelAt=0.85,
+)
+edge(
+    "a_rest_cog",
+    "a_rest",
+    "a_cog",
+    "event",
+    "trusts this pool",
+    fromSide="r",
+    toSide="l",
+    labelAt=0.5,
+)
 edge("a_br_cf", "a_browser", "a_cf", "call", "refresh", fromSide="r", toSide="l", labelAt=0.5)
 edge("a_cf_bff", "a_cf", "a_bff", "call", "", fromSide="r", toSide="l")
 scene(
@@ -427,12 +532,24 @@ node(
     "skips CloudFront",
     "Any client that calls the function URL host directly instead of the page domain.",
 )
-node("j_waf", OTH(440), "edge", "waf", "Shared WAF", "web ACL, by ARN", WAF, badge="PROD ONLY", bk="info")
+node(
+    "j_waf",
+    OTH(440),
+    "edge",
+    "waf",
+    "Shared WAF",
+    "web ACL, by ARN",
+    WAF,
+    badge="PROD ONLY",
+    bk="info",
+)
 node("j_cf", G(300), "edge", "cloudfront", "CloudFront", "single entry point", CF)
 node("j_bff", U2(0, 300), "compute", "lambda-function", "BFF function", "validates input", BFF)
 node("j_cog", U2(2, 300), "auth", "cognito", "Cognito pool", "confidential client", COG)
 edge("j_br_cf", "j_browser", "j_cf", "call", "POST /auth/*", fromSide="r", toSide="l", labelAt=0.3)
-edge("j_waf_cf", "j_waf", "j_cf", "event", "web ACL", fromSide="r", toSide="b", toAt=0.3, labelAt=0.3)
+edge(
+    "j_waf_cf", "j_waf", "j_cf", "event", "web ACL", fromSide="r", toSide="b", toAt=0.3, labelAt=0.3
+)
 edge("j_cf_bff", "j_cf", "j_bff", "call", "", fromSide="r", toSide="l")
 edge("j_bff_cog", "j_bff", "j_cog", "call", "InitiateAuth", fromSide="r", toSide="l")
 edge("j_direct_bff", "j_direct", "j_bff", "call", "unsigned", fromSide="r", toSide="b", labelAt=0.3)
@@ -527,9 +644,29 @@ edge("f_cf_bff", "f_cf", "f_bff", "call", "", fromSide="r", toSide="l")
 edge("f_bff_cog", "f_bff", "f_cog", "call", "", fromSide="r", toSide="l")
 edge("f_bff_sec", "f_bff", "f_sec", "call", "cold start", fromSide="t", toSide="l", labelAt=0.75)
 edge("f_bff_logs", "f_bff", "f_logs", "data", "record", fromSide="b", toSide="t")
-edge("f_bff_alarm", "f_bff", "f_alarm", "data", "metrics", fromSide="r", toSide="t", fromAt=0.85, labelAt=0.4)
+edge(
+    "f_bff_alarm",
+    "f_bff",
+    "f_alarm",
+    "data",
+    "metrics",
+    fromSide="r",
+    toSide="t",
+    fromAt=0.85,
+    labelAt=0.4,
+)
 edge("f_alarm_topic", "f_alarm", "f_topic", "alert", "", fromSide="r", toSide="l")
-edge("f_topic_owner", "f_topic", "f_owner", "alert", "e-mail", fromSide="b", toSide="r", via=[[1244, 588]], labelAt=0.5)
+edge(
+    "f_topic_owner",
+    "f_topic",
+    "f_owner",
+    "alert",
+    "e-mail",
+    fromSide="b",
+    toSide="r",
+    via=[[1244, 588]],
+    labelAt=0.5,
+)
 scene(
     "6. Failures and alarms",
     "What the user sees when something breaks inside, and how the owner learns about it.",
@@ -759,12 +896,62 @@ node(
     "bckt-useast2-oecalc-web-<env>-<account-id>: aws s3 sync --delete of the compiled page.",
 )
 node("p_cf", G(560), "edge", "cloudfront", "CloudFront", "invalidation", CF)
-edge("p_gh_ssm", "p_gh", "p_ssm", "control", "bucket name", fromSide="t", toSide="l", fromAt=0.3, labelAt=0.8)
-edge("p_gh_art", "p_gh", "p_art", "control", "sam package", fromSide="t", toSide="l", fromAt=0.6, labelAt=0.8)
+edge(
+    "p_gh_ssm",
+    "p_gh",
+    "p_ssm",
+    "control",
+    "bucket name",
+    fromSide="t",
+    toSide="l",
+    fromAt=0.3,
+    labelAt=0.8,
+)
+edge(
+    "p_gh_art",
+    "p_gh",
+    "p_art",
+    "control",
+    "sam package",
+    fromSide="t",
+    toSide="l",
+    fromAt=0.6,
+    labelAt=0.8,
+)
 edge("p_gh_stk", "p_gh", "p_stk", "control", "change sets", fromSide="r", toSide="l", labelAt=0.2)
-edge("p_gh_back", "p_gh", "p_back", "event", "hand-off (by hand)", fromSide="b", toSide="l", fromAt=0.2, labelAt=0.85)
-edge("p_gh_s3", "p_gh", "p_s3", "control", "s3 sync", fromSide="b", toSide="l", fromAt=0.5, labelAt=0.6)
-edge("p_gh_cf", "p_gh", "p_cf", "control", "invalidate, smoke test", fromSide="b", toSide="l", fromAt=0.8, labelAt=0.7)
+edge(
+    "p_gh_back",
+    "p_gh",
+    "p_back",
+    "event",
+    "hand-off (by hand)",
+    fromSide="b",
+    toSide="l",
+    fromAt=0.2,
+    labelAt=0.85,
+)
+edge(
+    "p_gh_s3",
+    "p_gh",
+    "p_s3",
+    "control",
+    "s3 sync",
+    fromSide="b",
+    toSide="l",
+    fromAt=0.5,
+    labelAt=0.6,
+)
+edge(
+    "p_gh_cf",
+    "p_gh",
+    "p_cf",
+    "control",
+    "invalidate, smoke test",
+    fromSide="b",
+    toSide="l",
+    fromAt=0.8,
+    labelAt=0.7,
+)
 scene(
     "8. Release",
     "What a deployment of dev (develop) or prod (main) does, after CI is green. docs/workflows-flow-animation.html shows every job, step and failure.",

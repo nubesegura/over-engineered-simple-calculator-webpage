@@ -1,29 +1,13 @@
-[tool.ruff]
-line-length = 120
-target-version = "py313"
+# Configuration of the repository scripts (not a package: [project] only states the Python version).
+# Ruff: ruff.toml.
 
-[tool.ruff.lint]
-select = ["E", "F", "W", "I", "N", "B", "S", "UP", "SIM"]
-
-[tool.ruff.lint.per-file-ignores]
-"**/*.py" = [
-    "S603",  # the AWS and SAM CLIs are called with fixed argument lists, never through a shell
-    "S607",  # the CLIs are resolved from PATH on the runner
-]
-"tests/**" = [
-    "S101",  # pytest uses plain asserts
-    "S105",  # fake tokens in fixtures
-    "S106",
-    "N803",  # fake clients mirror the boto3 keyword names (StackName, Bucket, ...)
-]
-
-[tool.ruff.lint.isort]
-known-first-party = [
-    "iac_common", "cfn_deploy", "iac_owner_guard", "iac_inventory", "post_destroy_check",
-    "e2e_env", "e2e_log", "e2e_redact", "create_test_user", "collect_logs", "web_driver", "recorder",
-]
+[project]
+name = "webpage-scripts"
+version = "0.0.0"
+requires-python = ">=3.14"
 
 [tool.mypy]
+python_version = "3.14"
 strict = true
 ignore_missing_imports = true
 mypy_path = ".:e2e"

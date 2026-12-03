@@ -33,7 +33,9 @@ CERT_STACK = "stk-useast1-oecalc-cert-dev"
 
 
 class FakeCfn:
-    def __init__(self, stacks: dict[str, str], error: str | None = None, malformed: bool = False) -> None:
+    def __init__(
+        self, stacks: dict[str, str], error: str | None = None, malformed: bool = False
+    ) -> None:
         self.stacks = stacks
         self.error = error
         self.malformed = malformed
@@ -146,7 +148,9 @@ def test_stacks_are_read_in_both_regions() -> None:
     assert regions == {"us-east-1", "us-east-2"}
 
 
-@pytest.mark.parametrize("status", ["ROLLBACK_COMPLETE", "REVIEW_IN_PROGRESS", "DELETE_FAILED", "UPDATE_COMPLETE"])
+@pytest.mark.parametrize(
+    "status", ["ROLLBACK_COMPLETE", "REVIEW_IN_PROGRESS", "DELETE_FAILED", "UPDATE_COMPLETE"]
+)
 def test_any_status_but_delete_complete_counts_as_present(status: str) -> None:
     fake = factory({CERT_STACK: status})
     assert run(["check", "--env", "dev", "--tool", "terraform"], fake) == 2
@@ -236,5 +240,10 @@ def test_unknown_profile_exits_4(
         raise ProfileNotFound(profile=profile)
 
     monkeypatch.setattr(guard, "make_client_factory", no_profile)
-    assert guard.main([command, "--env", "dev", "--profile", "nope"], environ={"IAC_TOOL": "terraform"}) == 4
+    assert (
+        guard.main(
+            [command, "--env", "dev", "--profile", "nope"], environ={"IAC_TOOL": "terraform"}
+        )
+        == 4
+    )
     assert "::error::" in capsys.readouterr().out
