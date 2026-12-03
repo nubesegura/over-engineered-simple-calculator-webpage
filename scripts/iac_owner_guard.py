@@ -1,33 +1,37 @@
 """Owner guard: one IaC tool per environment, fail closed.
 
-The same infrastructure can be deployed with Terraform (Terragrunt) or with CloudFormation (SAM) under the
-same resource names, so the two tools must never manage one environment at the same time. The owner is
-detected from what exists (no marker tag):
+The same infrastructure can be deployed with Terraform (Terragrunt) or with CloudFormation (SAM)
+under the same resource names, so the two tools must never manage one environment at the same time.
+The owner is detected from what exists (no marker tag):
 
-* CloudFormation owns it when any stack of templates/stacks.json for the environment exists, in either
-  Region, in any status except DELETE_COMPLETE (ROLLBACK_COMPLETE, REVIEW_IN_PROGRESS, DELETE_FAILED and
-  every *_IN_PROGRESS count as present).
-* Terraform owns it when the state object of any Terragrunt unit exists and holds at least one managed
-  resource. The state is streamed into memory only to count resources; it is never written to disk or printed.
-  A missing object or bucket (NoSuchKey, NoSuchBucket) counts as no state.
+* CloudFormation owns it when any stack of templates/stacks.json for the environment exists, in
+either
+  Region, in any status except DELETE_COMPLETE (ROLLBACK_COMPLETE, REVIEW_IN_PROGRESS, DELETE_FAILED
+  and every *_IN_PROGRESS count as present).
+* Terraform owns it when the state object of any Terragrunt unit exists and holds at least one
+managed
+  resource. The state is streamed into memory only to count resources; it is never written to disk
+  or printed. A missing object or bucket (NoSuchKey, NoSuchBucket) counts as no state.
 
-Any other answer (AccessDenied, throttling, a network error, a malformed response, an oversized state)
-stops the guard: it never guesses.
+Any other answer (AccessDenied, throttling, a network error, a malformed response, an oversized
+state) stops the guard: it never guesses.
 
 Command line (read-only; credentials come from the environment or --profile):
 
     python scripts/iac_owner_guard.py check --env dev|prod [--tool terraform|cloudformation]
     python scripts/iac_owner_guard.py detect --env dev|prod
 
-check   Run before any plan or deploy. The tool is --tool, else the IAC_TOOL environment variable; unset or
+check   Run before any plan or deploy. The tool is --tool, else the IAC_TOOL environment variable;
+unset or
         empty means cloudformation; any other value is refused. Exit codes:
         0 the environment is free or already owned by the tool
         2 it is owned by the other tool
         3 both tools own resources (inconsistent, fix by hand)
         4 ownership could not be determined, or bad arguments (including an invalid tool)
 detect  For the destroy workflow, which removes what exists with the tool that created it. Prints
-        owner=terraform|cloudformation|none|both as a line on stdout (details go to stderr). Exit codes:
-        0 terraform, cloudformation or none   3 both   4 not determined (nothing printed on stdout)
+        owner=terraform|cloudformation|none|both as a line on stdout (details go to stderr). Exit
+        codes: 0 terraform, cloudformation or none   3 both   4 not determined (nothing printed on
+        stdout)
 """
 
 from __future__ import annotations
@@ -82,11 +86,15 @@ def resolve_tool(value: str | None) -> str:
     """Unset or empty means cloudformation; anything but the two known tools is refused."""
     tool = (value or "").strip() or DEFAULT_TOOL
     if tool not in TOOLS:
-        raise GuardError(f"IAC_TOOL must be 'terraform' or 'cloudformation' (or unset), got '{tool}'")
+        raise GuardError(
+            f"IAC_TOOL must be 'terraform' or 'cloudformation' (or unset), got '{tool}'"
+        )
     return tool
 
 
-def cloudformation_stacks_present(entries: list[dict[str, Any]], factory: ClientFactory) -> list[tuple[str, str]]:
+def cloudformation_stacks_present(
+    entries: list[dict[str, Any]], factory: ClientFactory
+) -> list[tuple[str, str]]:
     """(stack name, status) of every stack of the environment that exists, in its own Region."""
     present: list[tuple[str, str]] = []
     for entry in entries:
@@ -126,11 +134,18 @@ def _count_managed(state_text: str) -> int:
     resources = json.loads(state_text)["resources"]
     if not isinstance(resources, list):
         raise ValueError("resources is not a list")
-    return sum(len(resource.get("instances", [])) for resource in resources if resource.get("mode") == "managed")
+    return sum(
+        len(resource.get("instances", []))
+        for resource in resources
+        if resource.get("mode") == "managed"
+    )
 
 
-def terraform_units_with_resources(data: Mapping[str, Any], env: str, factory: ClientFactory) -> list[tuple[str, int]]:
-    """(unit, managed resource count) of every unit whose state holds resources. Nothing is written."""
+def terraform_units_with_resources(
+    data: Mapping[str, Any], env: str, factory: ClientFactory
+) -> list[tuple[str, int]]:
+    """(unit, managed resource count) of every unit whose state holds resources. Nothing is
+    written."""
     region = str(data["terraformStateRegion"])
     bucket = str(data["terraformStateBucketPattern"]).format(
         region_code=region.replace("-", ""), env=env, account_id=_account_id(factory, region)
@@ -138,13 +153,17 @@ def terraform_units_with_resources(data: Mapping[str, Any], env: str, factory: C
     s3 = factory("s3", region)
     owned: list[tuple[str, int]] = []
     for unit in data["terraformUnits"]:
-        key = str(data["terraformStateKeyPattern"]).format(repository=data["repository"], env=env, unit=unit)
+        key = str(data["terraformStateKeyPattern"]).format(
+            repository=data["repository"], env=env, unit=unit
+        )
         try:
             body = s3.get_object(Bucket=bucket, Key=key)["Body"].read(MAX_STATE_BYTES + 1)
         except ClientError as exc:
             if error_code(exc) in MISSING_STATE_CODES:
                 continue
-            raise GuardError(f"cannot read the state object of unit {unit}: {error_code(exc)}") from exc
+            raise GuardError(
+                f"cannot read the state object of unit {unit}: {error_code(exc)}"
+            ) from exc
         except BotoCoreError as exc:
             raise GuardError(f"cannot read the state object of unit {unit}") from exc
         if len(body) > MAX_STATE_BYTES:
@@ -174,7 +193,9 @@ def decide(tool: str, env: str, cfn_present: bool, tf_present: bool) -> tuple[in
         f"(Destroy DEV detects the owner and uses {owner}) before switching to {tool}."
     )
     if env == "prod":
-        message += " Switching prod needs the planned destroy and recreate, with its own authorization."
+        message += (
+            " Switching prod needs the planned destroy and recreate, with its own authorization."
+        )
     return EXIT_OTHER_TOOL, message
 
 
@@ -197,7 +218,9 @@ def _inspect(
         raise GuardError(f"cannot read {stacks_file.name}: {exc}") from exc
 
 
-def _report(env: str, stacks: list[tuple[str, str]], units: list[tuple[str, int]], stream: TextIO) -> None:
+def _report(
+    env: str, stacks: list[tuple[str, str]], units: list[tuple[str, int]], stream: TextIO
+) -> None:
     print(f"CloudFormation stacks present in {env}: {len(stacks)}", file=stream)
     for name, status in stacks:
         print(f"  {name} ({status})", file=stream)
@@ -206,7 +229,9 @@ def _report(env: str, stacks: list[tuple[str, str]], units: list[tuple[str, int]
         print(f"  {unit}: {count} resources", file=stream)
 
 
-def command_check(args: argparse.Namespace, factory: ClientFactory, environ: Mapping[str, str]) -> int:
+def command_check(
+    args: argparse.Namespace, factory: ClientFactory, environ: Mapping[str, str]
+) -> int:
     try:
         tool = resolve_tool(args.tool if args.tool is not None else environ.get("IAC_TOOL"))
     except GuardError as exc:
@@ -215,7 +240,9 @@ def command_check(args: argparse.Namespace, factory: ClientFactory, environ: Map
     try:
         stacks, units = _inspect(args.env, args.stacks_file, factory)
     except GuardError as exc:
-        print(f"::error::Owner guard cannot determine the owner of {args.env}: {exc}. Failing closed.")
+        print(
+            f"::error::Owner guard cannot determine the owner of {args.env}: {exc}. Failing closed."
+        )
         return EXIT_UNREADABLE
     _report(args.env, stacks, units, sys.stdout)
     code, message = decide(tool, args.env, bool(stacks), bool(units))
@@ -223,13 +250,16 @@ def command_check(args: argparse.Namespace, factory: ClientFactory, environ: Map
     return code
 
 
-def command_detect(args: argparse.Namespace, factory: ClientFactory, environ: Mapping[str, str]) -> int:
+def command_detect(
+    args: argparse.Namespace, factory: ClientFactory, environ: Mapping[str, str]
+) -> int:
     del environ
     try:
         stacks, units = _inspect(args.env, args.stacks_file, factory)
     except GuardError as exc:
         print(
-            f"::error::Owner guard cannot determine the owner of {args.env}: {exc}. Failing closed.",
+            f"::error::Owner guard cannot determine the owner of {args.env}: {exc}. Failing "
+            "closed.",
             file=sys.stderr,
         )
         return EXIT_UNREADABLE
@@ -275,7 +305,10 @@ def main(
     try:
         factory = client_factory or make_client_factory(args.profile)
     except BotoCoreError as exc:
-        print(f"::error::Owner guard cannot create the AWS clients ({type(exc).__name__}). Failing closed.")
+        print(
+            f"::error::Owner guard cannot create the AWS clients ({type(exc).__name__}). Failing "
+            "closed."
+        )
         return EXIT_UNREADABLE
     return int(args.handler(args, factory, environ))
 

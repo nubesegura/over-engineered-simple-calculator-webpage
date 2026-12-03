@@ -81,15 +81,24 @@ def test_every_template_parameter_has_a_source(env: str) -> None:
         template = (REPO_ROOT / entry["template"]).read_text(encoding="utf-8")
         consumed = {p for p, _, _ in cfn_deploy.CONSUMES.get(entry["unit"], [])}
         provided = (
-            set(config["Parameters"]) | set(cfn_deploy.TAG_PARAMETERS) | set(cfn_deploy.ENV_PARAMETERS) | consumed
+            set(config["Parameters"])
+            | set(cfn_deploy.TAG_PARAMETERS)
+            | set(cfn_deploy.ENV_PARAMETERS)
+            | consumed
         )
-        required = {n for n, default in cfn_deploy.template_parameters(template).items() if default is None}
-        assert required <= provided, f"{entry['template']}: no source for {sorted(required - provided)}"
+        required = {
+            n for n, default in cfn_deploy.template_parameters(template).items() if default is None
+        }
+        assert required <= provided, (
+            f"{entry['template']}: no source for {sorted(required - provided)}"
+        )
 
 
 def test_consumed_outputs_exist_in_the_producer_templates() -> None:
     _, entries = load_stacks("dev")
-    templates = {e["unit"]: (REPO_ROOT / e["template"]).read_text(encoding="utf-8") for e in entries}
+    templates = {
+        e["unit"]: (REPO_ROOT / e["template"]).read_text(encoding="utf-8") for e in entries
+    }
     for consumer, links in cfn_deploy.CONSUMES.items():
         for _, producer, key in links:
             outputs = templates[producer].split("\nOutputs:", 1)[1]
@@ -98,7 +107,9 @@ def test_consumed_outputs_exist_in_the_producer_templates() -> None:
 
 def test_stack_policy_is_valid_json_with_the_protected_resources() -> None:
     policy = cfn_deploy.load_stack_policy()
-    template_text = "".join((REPO_ROOT / e["template"]).read_text(encoding="utf-8") for e in load_stacks("prod")[1])
+    template_text = "".join(
+        (REPO_ROOT / e["template"]).read_text(encoding="utf-8") for e in load_stacks("prod")[1]
+    )
     for resource in policy["Statement"][1]["Resource"]:
         logical = resource.removeprefix("LogicalResourceId/")
         assert f"\n  {logical}:" in template_text

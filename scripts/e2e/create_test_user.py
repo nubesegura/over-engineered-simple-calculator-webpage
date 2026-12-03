@@ -1,11 +1,14 @@
 """Create (or delete) the Cognito test user of the end-to-end test. DEV ONLY; it CHANGES AWS.
 
-Run it yourself, or with the owner's authorization at that moment. The password is random, written to
-``.secrets/test-users-dev.json`` (mode 600) and never printed. A user already listed in the file and present in the
-pool is left untouched, so a second run changes nothing. The pool id comes from the auth stack output.
+Run it yourself, or with the owner's authorization at that moment. The password is random, written
+to
+``.secrets/test-users-dev.json`` (mode 600) and never printed. A user already listed in the file and
+present in the pool is left untouched, so a second run changes nothing. The pool id comes from the
+auth stack output.
 
 Usage (from the repository root):
-    python scripts/e2e/create_test_user.py [--profile X] [--region R] [--email test-user-1@example.com]
+    python scripts/e2e/create_test_user.py [--profile X] [--region R] [--email
+    test-user-1@example.com]
     python scripts/e2e/create_test_user.py --delete
 """
 
@@ -77,14 +80,17 @@ def ensure_user(client: Any, pool_id: str, email: str, secrets_file: Path) -> bo
             ],
             MessageAction="SUPPRESS",  # no invitation email
         )
-    client.admin_set_user_password(UserPoolId=pool_id, Username=email, Password=password, Permanent=True)
+    client.admin_set_user_password(
+        UserPoolId=pool_id, Username=email, Password=password, Permanent=True
+    )
     credentials[email] = password
     write_credentials(secrets_file, credentials)
     return True
 
 
 def delete_user(client: Any, pool_id: str, email: str, secrets_file: Path) -> bool:
-    """Remove the user from the pool and from the secrets file; True when the user existed in the pool."""
+    """Remove the user from the pool and from the secrets file; True when the user existed in the
+    pool."""
     existed = user_exists(client, pool_id, email)
     if existed:
         client.admin_delete_user(UserPoolId=pool_id, Username=email)
@@ -108,17 +114,25 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover - needs AWS
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--env", default=e2e_env.DEFAULT_ENV, help="dev only (prod is refused)")
     parser.add_argument("--email", default=e2e_env.TEST_EMAIL)
-    parser.add_argument("--delete", action="store_true", help="delete the user and its entry in the secrets file")
+    parser.add_argument(
+        "--delete", action="store_true", help="delete the user and its entry in the secrets file"
+    )
     parser.add_argument("--profile", help="AWS profile (default: tf-local-admin-dev)")
     parser.add_argument("--region", default=e2e_env.REGION)
     args = parser.parse_args(argv)
     env = e2e_env.require_dev(args.env)
     secrets_file = e2e_env.secrets_file(env)
-    session = boto3.Session(profile_name=args.profile or e2e_env.profile_name(env), region_name=args.region)
+    session = boto3.Session(
+        profile_name=args.profile or e2e_env.profile_name(env), region_name=args.region
+    )
     pool_id = pool_id_from_stack(session, e2e_env.auth_stack(env))
     client = session.client("cognito-idp")
     if args.delete:
-        print("deleted" if delete_user(client, pool_id, args.email, secrets_file) else "nothing to delete")
+        print(
+            "deleted"
+            if delete_user(client, pool_id, args.email, secrets_file)
+            else "nothing to delete"
+        )
         return 0
     if ensure_user(client, pool_id, args.email, secrets_file):
         print(f"Created {args.email}; password written to {secrets_file} (mode 600)")

@@ -29,7 +29,9 @@ PUBLIC_CLIENT = "fakepublicclientid"
 CERT_ARN = "arn:aws:acm:us-east-1:000000000000:certificate/fake"
 
 
-def add_change(action: str, replacement: str | None = None, kind: str = "AWS::X::Y") -> dict[str, Any]:
+def add_change(
+    action: str, replacement: str | None = None, kind: str = "AWS::X::Y"
+) -> dict[str, Any]:
     detail: dict[str, Any] = {"Action": action, "LogicalResourceId": "Res", "ResourceType": kind}
     if replacement is not None:
         detail["Replacement"] = replacement
@@ -79,7 +81,8 @@ class FakeAcm:
         return {
             "Certificate": {
                 "Status": self.status,
-                "DomainName": self.domain or "over-engineered-simple-calculator.dev.nube-segura.com",
+                "DomainName": self.domain
+                or "over-engineered-simple-calculator.dev.nube-segura.com",
             }
         }
 
@@ -130,7 +133,9 @@ class World:
         self.east2 = FakeCfn("us-east-2", self.log)
         self.east1 = FakeCfn("us-east-1", self.log)
         self.s3 = FakeS3()
-        self.acm = FakeAcm(domain=None if env == "dev" else "over-engineered-simple-calculator.nube-segura.com")
+        self.acm = FakeAcm(
+            domain=None if env == "dev" else "over-engineered-simple-calculator.nube-segura.com"
+        )
         self.lambda_ = FakeLambda()
         self.route53 = FakeRoute53("dev.nube-segura.com." if env == "dev" else "nube-segura.com.")
         self.secrets = FakeSecrets(None)
@@ -157,7 +162,9 @@ class World:
                 "WebsiteUrl": "https://example.test",
             },
         }
-        self.east1.outputs_on_create = {f"stk-useast1-oecalc-cert-{suffix}": {"CertificateArn": CERT_ARN}}
+        self.east1.outputs_on_create = {
+            f"stk-useast1-oecalc-cert-{suffix}": {"CertificateArn": CERT_ARN}
+        }
 
     def factory(self) -> FakeFactory:
         return FakeFactory(
@@ -297,7 +304,9 @@ def test_deploy_runs_the_four_stacks_in_order_and_prints_the_summary(
     assert EMAIL not in out and ZONE not in out
 
 
-def test_summary_fails_naming_the_output_when_the_public_client_output_is_missing(world: World) -> None:
+def test_summary_fails_naming_the_output_when_the_public_client_output_is_missing(
+    world: World,
+) -> None:
     del world.east2.outputs_on_create[world.stack("auth")]["PublicAppClientId"]
     with pytest.raises(cfn_deploy.DeployError, match="PublicAppClientId"):
         world.deployer().deploy()
@@ -319,14 +328,18 @@ def test_consumers_receive_the_producer_outputs_read_in_the_producer_region(worl
     assert bff["ClientSecretName"] == "sm-useast2-oecalc-auth-app-client-dev"
     assert bff["ClientSecretArn"].startswith("arn:aws:secretsmanager:")
     assert bff["AlertEmail"] == EMAIL
-    frontend = {p["ParameterKey"]: p["ParameterValue"] for p in world.east2.created[2]["Parameters"]}
+    frontend = {
+        p["ParameterKey"]: p["ParameterValue"] for p in world.east2.created[2]["Parameters"]
+    }
     assert frontend["CertificateArn"] == CERT_ARN
     assert frontend["BffFunctionName"] == "fnc-useast2-oecalc-auth-bff-dev"
     assert frontend["BffFunctionUrlHost"] == "abc.lambda-url.us-east-2.on.aws"
     assert frontend["HostedZoneId"] == ZONE
 
 
-@pytest.mark.parametrize("replacement", [add_change("Modify", "True"), add_change("Remove"), add_change("Modify")])
+@pytest.mark.parametrize(
+    "replacement", [add_change("Modify", "True"), add_change("Remove"), add_change("Modify")]
+)
 def test_refused_change_set_is_printed_deleted_and_stops_the_run(
     world: World, replacement: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -445,7 +458,11 @@ def test_prod_requires_the_web_acl_variable() -> None:
 def test_parameter_file_of_another_environment_is_refused(world: World) -> None:
     def other_env(path: Path) -> str:
         text = world.files(path)
-        return text.replace('"EnvType": "dev"', '"EnvType": "prod"') if path.suffix == ".json" else text
+        return (
+            text.replace('"EnvType": "dev"', '"EnvType": "prod"')
+            if path.suffix == ".json"
+            else text
+        )
 
     deployer = world.deployer()
     deployer.files = other_env
@@ -474,7 +491,9 @@ def test_sam_stack_is_built_and_packaged_to_the_bucket_from_ssm(world: World) ->
     assert build[:2] == ["sam", "build"]
     assert package[:2] == ["sam", "package"]
     assert package[package.index("--s3-bucket") + 1] == BUCKET
-    assert package[package.index("--s3-prefix") + 1] == "over-engineered-simple-calculator-webpage/dev"
+    assert (
+        package[package.index("--s3-prefix") + 1] == "over-engineered-simple-calculator-webpage/dev"
+    )
     assert "--resolve-s3" not in package
     body = world.east2.created[1]["TemplateBody"]
     assert body == PACKAGED
@@ -523,7 +542,9 @@ def test_prod_sets_termination_protection_stack_policy_and_prints_drift(
     ]
     prod.deployer().deploy()
     protections = [e for e in prod.log if e[0] == "termination_protection"]
-    assert {e[1] for e in protections} == {prod.stack(u) for u in ("auth", "cert", "auth-bff", "frontend")}
+    assert {e[1] for e in protections} == {
+        prod.stack(u) for u in ("auth", "cert", "auth-bff", "frontend")
+    }
     assert all(e[2] == "True" for e in protections)
     policy = json.loads(prod.east2.policies[prod.stack("auth")])
     assert policy == json.loads(cfn_deploy.STACK_POLICY_FILE.read_text(encoding="utf-8"))
@@ -546,7 +567,14 @@ def test_stack_policy_file_denies_replace_and_delete_of_the_critical_resources()
     assert set(deny["Action"]) == {"Update:Replace", "Update:Delete"}
     assert set(deny["Resource"]) == {
         f"LogicalResourceId/{name}"
-        for name in ("UserPool", "AppClient", "PublicAppClient", "AppClientSecret", "Distribution", "WebBucket")
+        for name in (
+            "UserPool",
+            "AppClient",
+            "PublicAppClient",
+            "AppClientSecret",
+            "Distribution",
+            "WebBucket",
+        )
     }
 
 
@@ -557,7 +585,9 @@ def deployed_world() -> World:
     world = World()
     for unit in ("auth", "cert", "auth-bff", "frontend"):
         cfn = world.cfn_of(unit)
-        cfn.add_stack(world.stack(unit), "CREATE_COMPLETE", outputs=cfn.outputs_on_create[world.stack(unit)])
+        cfn.add_stack(
+            world.stack(unit), "CREATE_COMPLETE", outputs=cfn.outputs_on_create[world.stack(unit)]
+        )
     world.east2.stacks[world.stack("frontend")]["resources"] = [
         resource("WebBucket", "AWS::S3::Bucket", "web-bucket"),
         resource("Distribution", "AWS::CloudFront::Distribution", "EFAKE"),
@@ -679,7 +709,9 @@ def test_main_deploy_returns_0_and_1_on_refusal(world: World) -> None:
     assert run_main(refused, ["deploy", "--env", "dev"]) == 1
 
 
-def test_main_output_prints_one_stack_output(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+def test_main_output_prints_one_stack_output(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
     run_main(world, ["deploy", "--env", "dev"])
     capsys.readouterr()
     assert run_main(world, ["output", "--env", "dev", "--unit", "auth", "--key", "UserPoolId"]) == 0
@@ -705,7 +737,9 @@ def test_main_destroy_dev_runs(world: World) -> None:
 @pytest.mark.parametrize(
     "bad", [add_change("Remove"), add_change("Modify", "True"), add_change("Modify", "Conditional")]
 )
-def test_violation_on_a_later_page_is_refused(world: World, position: int, bad: dict[str, Any]) -> None:
+def test_violation_on_a_later_page_is_refused(
+    world: World, position: int, bad: dict[str, Any]
+) -> None:
     changes = [add_change("Add") for _ in range(5)]
     changes[position] = bad
     world.east2.scripted_changes[world.stack("auth")] = changes
@@ -716,7 +750,10 @@ def test_violation_on_a_later_page_is_refused(world: World, position: int, bad: 
 
 
 def test_failed_change_set_other_than_no_changes_stops_the_run(world: World) -> None:
-    world.east2.change_set_state[world.stack("auth")] = ("FAILED", "Parameter X is invalid in 123456789012")
+    world.east2.change_set_state[world.stack("auth")] = (
+        "FAILED",
+        "Parameter X is invalid in 123456789012",
+    )
     with pytest.raises(cfn_deploy.DeployError, match="failed") as raised:
         world.deployer().deploy()
     assert "123456789012" not in str(raised.value)
@@ -731,18 +768,26 @@ def test_change_set_that_never_finishes_times_out(world: World) -> None:
 
 
 @pytest.mark.parametrize("existing", [True, False])
-def test_deploy_waits_for_the_execution_not_for_a_stale_status(world: World, existing: bool) -> None:
+def test_deploy_waits_for_the_execution_not_for_a_stale_status(
+    world: World, existing: bool
+) -> None:
     for unit in ("auth", "cert", "auth-bff", "frontend"):
         cfn = world.cfn_of(unit)
         cfn.lag_polls = 3
         if existing:
-            cfn.add_stack(world.stack(unit), "UPDATE_COMPLETE", outputs=cfn.outputs_on_create[world.stack(unit)])
+            cfn.add_stack(
+                world.stack(unit),
+                "UPDATE_COMPLETE",
+                outputs=cfn.outputs_on_create[world.stack(unit)],
+            )
     world.deployer().deploy()
     assert world.east2.stale_served == 0 and world.east1.stale_served == 0
     assert len(world.operations("execute_change_set")) == 4
 
 
-def test_execution_wait_uses_the_change_set_id_so_a_consumed_create_still_resolves(world: World) -> None:
+def test_execution_wait_uses_the_change_set_id_so_a_consumed_create_still_resolves(
+    world: World,
+) -> None:
     world.deployer().deploy()
     assert world.east2.consumed
     with pytest.raises(ClientError, match="ChangeSetNotFoundException"):
@@ -780,10 +825,16 @@ def test_change_set_gone_during_the_execution_wait(
             deployer.wait_execution(entry, "gone", 60, kind)
 
 
-def test_failed_execution_is_reported_with_the_failed_events(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+def test_failed_execution_is_reported_with_the_failed_events(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
     world.east2.failed_execution.add(world.stack("auth"))
     world.east2.events = [
-        {"LogicalResourceId": "UserPool", "ResourceStatus": "CREATE_FAILED", "ResourceStatusReason": "no"}
+        {
+            "LogicalResourceId": "UserPool",
+            "ResourceStatus": "CREATE_FAILED",
+            "ResourceStatusReason": "no",
+        }
     ]
     with pytest.raises(cfn_deploy.DeployError, match="ended in"):
         world.deployer().deploy()
@@ -824,7 +875,9 @@ def test_recovery_delete_error_is_a_deploy_error(world: World) -> None:
         world.deployer().deploy(recover=True)
 
 
-@pytest.mark.parametrize("call", ["update_termination_protection", "list_stack_resources", "delete_stack"])
+@pytest.mark.parametrize(
+    "call", ["update_termination_protection", "list_stack_resources", "delete_stack"]
+)
 def test_destroy_aws_errors_are_deploy_errors(call: str) -> None:
     world = deployed_world()
     world.east2.stacks[world.stack("auth")]["protection"] = True
@@ -850,7 +903,9 @@ def test_unknown_profile_exits_1_with_a_message(
         raise ProfileNotFound(profile=profile)
 
     monkeypatch.setattr(cfn_deploy, "make_client_factory", no_profile)
-    code = cfn_deploy.main(["output", "--env", "dev", "--unit", "auth", "--key", "K", "--profile", "nope"])
+    code = cfn_deploy.main(
+        ["output", "--env", "dev", "--unit", "auth", "--key", "K", "--profile", "nope"]
+    )
     assert code == 1
     assert "::error::" in capsys.readouterr().out
 
@@ -864,7 +919,9 @@ def test_destroy_does_not_print_the_bucket_name(capsys: pytest.CaptureFixture[st
     assert "1 versions removed" in out
 
 
-def test_failed_events_hide_account_ids_and_the_support_email(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+def test_failed_events_hide_account_ids_and_the_support_email(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
     world.east2.failed_execution.add(world.stack("auth"))
     world.east2.events = [
         {
@@ -879,7 +936,9 @@ def test_failed_events_hide_account_ids_and_the_support_email(world: World, caps
     assert EMAIL not in out and "123456789012" not in out and "Topic CREATE_FAILED" in out
 
 
-def test_main_error_line_hides_the_support_email(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+def test_main_error_line_hides_the_support_email(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
     def leaking(command: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(command, 1, "", f"failed for {EMAIL}")
 
@@ -888,7 +947,9 @@ def test_main_error_line_hides_the_support_email(world: World, capsys: pytest.Ca
     assert EMAIL not in capsys.readouterr().out
 
 
-def test_cognito_identifiers_are_still_printed(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cognito_identifiers_are_still_printed(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
     world.deployer().deploy()
     out = capsys.readouterr().out
     assert POOL in out and CLIENT in out
@@ -955,7 +1016,9 @@ def test_review_only_never_executes_and_leaves_no_change_set_or_shell(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     review_deployer(world).deploy(review_only=True)
-    assert world.operations("create_change_set") == [world.stack(u) for u in ("auth", "cert", "auth-bff", "frontend")]
+    assert world.operations("create_change_set") == [
+        world.stack(u) for u in ("auth", "cert", "auth-bff", "frontend")
+    ]
     assert world.operations("execute_change_set") == []
     assert world.operations("delete_change_set") == world.operations("create_change_set")
     assert world.operations("delete_stack") == world.operations("create_change_set")
@@ -972,7 +1035,9 @@ def test_review_only_keeps_existing_stacks(world: World) -> None:
     world.east2.add_stack(world.stack("auth"), "CREATE_COMPLETE")
     review_deployer(world).deploy(review_only=True)
     assert world.stack("auth") in world.east2.stacks
-    assert world.operations("delete_stack") == [world.stack(u) for u in ("cert", "auth-bff", "frontend")]
+    assert world.operations("delete_stack") == [
+        world.stack(u) for u in ("cert", "auth-bff", "frontend")
+    ]
 
 
 def test_review_only_still_refuses_and_discards_a_bad_change_set(world: World) -> None:
@@ -997,7 +1062,9 @@ def test_review_only_refuses_recovery(world: World) -> None:
     assert world.log == []
 
 
-def test_producer_outputs_that_do_not_exist_yet_are_placeholders_in_review_only(world: World) -> None:
+def test_producer_outputs_that_do_not_exist_yet_are_placeholders_in_review_only(
+    world: World,
+) -> None:
     review_deployer(world).deploy(review_only=True)
     bff = {p["ParameterKey"]: p["ParameterValue"] for p in world.east2.created[1]["Parameters"]}
     assert bff["AppClientId"] == cfn_deploy.REVIEW_PLACEHOLDER

@@ -8,9 +8,10 @@ Line format (one per action, fields separated by " | "):
 
 The time is UTC, ISO-8601 with milliseconds. Empty optional fields are written as "-".
 
-Secret guard: the line is refused (exit 3, nothing written) when a value contains a test-user password (read from the
-file named by E2E_SECRETS_FILE, never printed), a JWT, a long opaque token (40 or more characters that is not a UUID)
-or a standalone 12-digit number (possible AWS account id). The driver imports `write_line` and uses the same guard.
+Secret guard: the line is refused (exit 3, nothing written) when a value contains a test-user
+password (read from the file named by E2E_SECRETS_FILE, never printed), a JWT, a long opaque token
+(40 or more characters that is not a UUID) or a standalone 12-digit number (possible AWS account
+id). The driver imports `write_line` and uses the same guard.
 
 Exit codes: 0 written, 2 usage error, 3 refused by the secret guard.
 """
@@ -37,13 +38,14 @@ class RefusedLineError(ValueError):
 
 
 def known_secrets() -> list[str]:
-    """Passwords of the test users when E2E_SECRETS_FILE names the secrets file; empty otherwise. Never printed."""
+    """Passwords of the test users when E2E_SECRETS_FILE names the secrets file; empty otherwise.
+    Never printed."""
     path = os.environ.get("E2E_SECRETS_FILE", "").strip()
     if not path:
         return []
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return []
     return [str(value) for value in data.values() if str(value)]
 

@@ -6,7 +6,7 @@ Failure scenarios are deduced from the YAML and the scripts it calls, not observ
 
 from typing import Any
 
-from stages import files, stages
+from workflows.stages import files, stages
 
 sc: list[dict[str, Any]] = []
 
@@ -22,12 +22,12 @@ CI_IDS = [i for i, _ in CI_JOBS]
 GATE_NOTE = "Skipped: on a push the deploy job runs only when the repository variable DEPLOY_ON_PUSH is 'true' (if: workflow_dispatch or DEPLOY_ON_PUSH == 'true')."
 PUSH_OFF = "DEPLOY_ON_PUSH (repository variable) = false, as today"
 PUSH_ON = "DEPLOY_ON_PUSH (repository variable) = true"
-APPROVAL = (
-    "Required reviewers of the prod GitHub environment, only if they are configured (deploy-prod.yml: none today)"
-)
+APPROVAL = "Required reviewers of the prod GitHub environment, only if they are configured (deploy-prod.yml: none today)"
 
 
-def ci(via: str, fail: str | None = None, at: int | None = None, note: str | None = None) -> list[dict[str, Any]]:
+def ci(
+    via: str, fail: str | None = None, at: int | None = None, note: str | None = None
+) -> list[dict[str, Any]]:
     """The six CI jobs, in parallel (no needs between them): a failure in one does not stop the others."""
     out: list[dict[str, Any]] = []
     for lane, (i, s) in enumerate(CI_JOBS):
@@ -120,7 +120,19 @@ def add(
 
 # ---------------------------------------------------------------------------------------------- CI
 def c(id: str, title: str, desc: str, res: str, st: list[dict[str, Any]]) -> None:
-    add(id, "Pull requests (CI)", title, desc, res, "pr", "Pull request", "to develop or main", [], "ci.yml", st)
+    add(
+        id,
+        "Pull requests (CI)",
+        title,
+        desc,
+        res,
+        "pr",
+        "Pull request",
+        "to develop or main",
+        [],
+        "ci.yml",
+        st,
+    )
 
 
 c(
@@ -245,7 +257,11 @@ dv(
     "IAC_TOOL = terraform in the dev environment, and dev is free or owned by Terraform.",
     "dev updated by Terragrunt (plan, then apply of the three units); page published, smoke tests green.",
     ci(DEV)
-    + dep(DEV, tool="terraform", notes={"iac": "The apply plans again: the plan shown before is not a saved plan."}),
+    + dep(
+        DEV,
+        tool="terraform",
+        notes={"iac": "The apply plans again: the plan shown before is not a saved plan."},
+    ),
     inputs=["IAC_TOOL = terraform"],
 )
 dv(
@@ -269,7 +285,8 @@ dv(
     "Unknown IAC_TOOL value",
     "IAC_TOOL holds anything but terraform or cloudformation.",
     "Red at the second step; nothing else runs.",
-    ci(DEV) + dep(DEV, part="guard", at=1, note="The value is printed in the error and the job stops."),
+    ci(DEV)
+    + dep(DEV, part="guard", at=1, note="The value is printed in the error and the job stops."),
     inputs=["IAC_TOOL = something else"],
 )
 dv(
@@ -297,7 +314,8 @@ dv(
     "dev owned by the other tool",
     "The owner guard finds the stacks of the other tool (exit 2), resources of both tools (exit 3) or cannot read the owner (exit 4).",
     "Red, nothing changed. Destroy with the owning tool first, or set IAC_TOOL to it.",
-    ci(DEV) + dep(DEV, part="guard", at=8, note="The guard fails closed and prints which case it is."),
+    ci(DEV)
+    + dep(DEV, part="guard", at=8, note="The guard fails closed and prints which case it is."),
     inputs=["IAC_TOOL = the tool that does not own dev"],
 )
 dv(
@@ -306,7 +324,12 @@ dv(
     "A change set would replace or remove a resource (or import, or an unknown action).",
     "Red. The refused change set is printed in full and deleted; the stacks deployed before it in this run stay updated.",
     ci(DEV)
-    + dep(DEV, part="iac", at=3, note="The change-set guard of cfn_deploy.py refuses it; no exception list exists."),
+    + dep(
+        DEV,
+        part="iac",
+        at=3,
+        note="The change-set guard of cfn_deploy.py refuses it; no exception list exists.",
+    ),
 )
 dv(
     "dev-recover",
@@ -315,7 +338,10 @@ dv(
     "Green: dev only, that stack is deleted and created again (--recover-rollback). Other failed states stop the run.",
     ci(DEV)
     + dep(
-        DEV, notes={"iac": "cfn_deploy.py deletes the ROLLBACK_COMPLETE stack, then creates it with a new change set."}
+        DEV,
+        notes={
+            "iac": "cfn_deploy.py deletes the ROLLBACK_COMPLETE stack, then creates it with a new change set."
+        },
     ),
 )
 dv(
@@ -323,7 +349,8 @@ dv(
     "Login function smoke test fails",
     "POST /auth/refresh does not answer 401 JSON: for example 200 HTML (fell through to the page) or 403 (CloudFront may not invoke the function URL).",
     "Red, but the infrastructure and the new page are already live: there is no rollback step.",
-    ci(DEV) + dep(DEV, part="web", at=4, note="Ten attempts, 15 seconds apart, then the step fails."),
+    ci(DEV)
+    + dep(DEV, part="web", at=4, note="Ten attempts, 15 seconds apart, then the step fails."),
 )
 
 
@@ -395,7 +422,12 @@ pv(
     "Red before AWS: prod must sit behind the existing shared web ACL.",
     ci(PROD)
     + dep(
-        PROD, tool="terraform", part="guard", at=3, approval=True, note="The prod-only check of WAF_WEB_ACL_ARN fails."
+        PROD,
+        tool="terraform",
+        part="guard",
+        at=3,
+        approval=True,
+        note="The prod-only check of WAF_WEB_ACL_ARN fails.",
     ),
     TFI,
 )
@@ -406,7 +438,12 @@ pv(
     "Red before AWS; the build step would refuse it again.",
     ci(PROD)
     + dep(
-        PROD, tool="terraform", part="guard", at=3, approval=True, note="Real-time mode and live history are dev only."
+        PROD,
+        tool="terraform",
+        part="guard",
+        at=3,
+        approval=True,
+        note="Real-time mode and live history are dev only.",
     ),
     TFI,
 )
@@ -416,7 +453,14 @@ pv(
     "Deploy PROD is started by hand from develop (or any branch but main).",
     "Red before any AWS call: prod deploys only from main.",
     ci(PROD)
-    + dep(PROD, tool="terraform", part="guard", at=2, approval=True, note="refs/heads/develop cannot deploy prod."),
+    + dep(
+        PROD,
+        tool="terraform",
+        part="guard",
+        at=2,
+        approval=True,
+        note="refs/heads/develop cannot deploy prod.",
+    ),
     TFI,
     manual=True,
     ref="any branch but main",
@@ -504,10 +548,24 @@ def xv(
                 dead = True
         st.append(d)
         prev = [d["id"]]
-    inputs = [f"mode = {mode}"] + (["confirm = <repository name>"] if mode == "destroy" and confirm else [])
+    inputs = [f"mode = {mode}"] + (
+        ["confirm = <repository name>"] if mode == "destroy" and confirm else []
+    )
     if mode == "destroy" and not confirm:
         inputs.append("confirm = anything else")
-    add(id, "Destroy DEV", title, desc, res, "manual", "Run Destroy DEV", "develop", inputs, "destroy-dev.yml", st)
+    add(
+        id,
+        "Destroy DEV",
+        title,
+        desc,
+        res,
+        "manual",
+        "Run Destroy DEV",
+        "develop",
+        inputs,
+        "destroy-dev.yml",
+        st,
+    )
 
 
 xv(

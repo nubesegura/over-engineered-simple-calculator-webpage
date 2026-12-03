@@ -12,6 +12,18 @@ updates:
     schedule:
       interval: weekly
 
+  # Test and lint tooling of the deploy scripts and diagram builders (scripts/requirements-dev.txt).
+  - package-ecosystem: pip
+    directory: /scripts
+    schedule:
+      interval: weekly
+
+  # Browser driver of the recorded end-to-end run (scripts/e2e/requirements-e2e.txt).
+  - package-ecosystem: pip
+    directory: /scripts/e2e
+    schedule:
+      interval: weekly
+
   # Actions are pinned by commit SHA: Dependabot bumps the SHA and the version comment.
   - package-ecosystem: github-actions
     directories:

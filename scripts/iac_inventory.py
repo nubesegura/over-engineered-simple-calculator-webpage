@@ -1,13 +1,15 @@
 """Read-only inventory of the CloudFormation stacks of one environment, without values.
 
-For every stack of templates/stacks.json it lists status, termination protection, whether a stack policy
-is attached, the output keys and the resources (logical ID, type, status). Physical IDs, output values and
-parameters are never included, so the result can go into the closing documentation or a post-deploy report.
+For every stack of templates/stacks.json it lists status, termination protection, whether a stack
+policy is attached, the output keys and the resources (logical ID, type, status). Physical IDs,
+output values and parameters are never included, so the result can go into the closing documentation
+or a post-deploy report.
 
-    python scripts/iac_inventory.py --env dev|prod [--format json|markdown] [--output FILE] [--profile P]
+    python scripts/iac_inventory.py --env dev|prod [--format json|markdown] [--output FILE]
+    [--profile P]
 
-Without --output the result goes to stdout. Exit codes: 0 done; 1 a stack could not be read (fail closed);
-2 bad arguments. Only describe and list calls are made.
+Without --output the result goes to stdout. Exit codes: 0 done; 1 a stack could not be read (fail
+closed); 2 bad arguments. Only describe and list calls are made.
 """
 
 from __future__ import annotations
@@ -39,7 +41,9 @@ def stack_resources(client: Any, stack: str) -> list[dict[str, str]]:
     resources: list[dict[str, str]] = []
     token: str | None = None
     while True:
-        page = client.list_stack_resources(StackName=stack, **({"NextToken": token} if token else {}))
+        page = client.list_stack_resources(
+            StackName=stack, **({"NextToken": token} if token else {})
+        )
         resources.extend(
             {
                 "logicalId": item["LogicalResourceId"],
@@ -98,12 +102,15 @@ def render_markdown(inventory: dict[str, Any]) -> str:
         lines.append(f"### {stack['stack']} ({stack['region']})")
         lines.append(
             f"Status {stack['status']}, termination protection {stack['terminationProtection']},"
-            f" stack policy {stack['stackPolicy']}, outputs: {', '.join(stack['outputKeys']) or 'none'}"
+            f" stack policy {stack['stackPolicy']}, outputs: "
+            f"{', '.join(stack['outputKeys']) or 'none'}"
         )
         lines.append("")
         if stack["resources"]:
             lines.extend(["| Logical ID | Type | Status |", "|---|---|---|"])
-            lines.extend(f"| {r['logicalId']} | {r['type']} | {r['status']} |" for r in stack["resources"])
+            lines.extend(
+                f"| {r['logicalId']} | {r['type']} | {r['status']} |" for r in stack["resources"]
+            )
             lines.append("")
     return "\n".join(lines)
 
@@ -120,7 +127,9 @@ def main(argv: list[str] | None = None, client_factory: ClientFactory | None = N
     except (InventoryError, ConfigError) as exc:
         print(f"::error::{exc}")
         return 1
-    text = (json.dumps(inventory, indent=2) if args.format == "json" else render_markdown(inventory)) + "\n"
+    text = (
+        json.dumps(inventory, indent=2) if args.format == "json" else render_markdown(inventory)
+    ) + "\n"
     if args.output:
         args.output.write_text(text, encoding="utf-8", newline="\n")
     else:

@@ -1,13 +1,15 @@
 # ruff: noqa: E501 - page text: each sentence stays on one line so a change shows as one line in a diff
 """Workflow files and stages of the pipeline page: one stage is one job of .github/workflows (or a part of a long job).
 
-Each task names the YAML steps it covers; build_workflows_page.py checks them against the real workflow files.
+Each task names the YAML steps it covers; build.py checks them against the real workflow files.
 """
 
 from typing import Any
 
 
-def task(t: str, do: str, steps: str | list[str], i: str | None = None, always: bool = False) -> dict[str, Any]:
+def task(
+    t: str, do: str, steps: str | list[str], i: str | None = None, always: bool = False
+) -> dict[str, Any]:
     d: dict[str, Any] = {"t": t, "do": do, "steps": steps if isinstance(steps, list) else [steps]}
     if i:
         d["if"] = i
@@ -16,7 +18,9 @@ def task(t: str, do: str, steps: str | list[str], i: str | None = None, always: 
     return d
 
 
-def stage(file: str, job: str, name: str, meta: str, summary: str, tasks: list[dict[str, Any]]) -> dict[str, Any]:
+def stage(
+    file: str, job: str, name: str, meta: str, summary: str, tasks: list[dict[str, Any]]
+) -> dict[str, Any]:
     return dict(file=file, job=job, name=name, meta=meta, summary=summary, tasks=tasks)
 
 
@@ -40,7 +44,11 @@ stages = {
                 ["Checkout Repository", "Setup Flutter"],
             ),
             task("Get packages", "flutter pub get.", "Install Dependencies"),
-            task("Run flutter analyze", "Static analysis of the Dart code; any issue fails the job.", "Analyze"),
+            task(
+                "Run flutter analyze",
+                "Static analysis of the Dart code; any issue fails the job.",
+                "Analyze",
+            ),
             task("Run flutter test", "Runs the widget and unit tests of the page.", "Test"),
             task(
                 "Build the web app",
@@ -56,7 +64,11 @@ stages = {
         "ubuntu-latest, Python 3.14 (pip cache), working directory src/auth_bff",
         "Checks the login function (backend for frontend) that runs in Lambda. No AWS access.",
         [
-            task("Check out, set up Python", "Gets the code and Python 3.14.", ["Checkout Repository", "Setup Python"]),
+            task(
+                "Check out, set up Python",
+                "Gets the code and Python 3.14.",
+                ["Checkout Repository", "Setup Python"],
+            ),
             task(
                 "Install pinned packages",
                 "Installs the fully pinned requirements-dev.txt and the package itself without dependencies.",
@@ -67,14 +79,22 @@ stages = {
                 "pip-audit (pinned) over requirements-dev.txt in strict mode: any known vulnerability fails the job.",
                 "Audit Dependencies",
             ),
-            task("Run ruff lint and format", "Lint, then format check of the BFF code.", ["Ruff Lint", "Ruff Format"]),
+            task(
+                "Run ruff lint and format",
+                "Lint, then format check of the BFF code.",
+                ["Ruff Lint", "Ruff Format"],
+            ),
             task("Run mypy", "Type check of src and handler.py.", "Mypy"),
             task(
                 "Check layering",
                 "lint-imports fails when a layer imports one it must not (domain, application, adapters).",
                 "Import Linter",
             ),
-            task("Run tests", "pytest with coverage of auth_bff and handler; under 85 percent fails.", "Test"),
+            task(
+                "Run tests",
+                "pytest with coverage of auth_bff and handler; under 85 percent fails.",
+                "Test",
+            ),
         ],
     ),
     "ci_iac": stage(
@@ -89,14 +109,26 @@ stages = {
                 "Gets the code; the composite action setup-iac installs Terraform and Terragrunt (SHA-256 checked).",
                 ["Checkout Repository", "Setup IaC Tooling"],
             ),
-            task("Check Terraform format", "terraform fmt -check -recursive modules.", "Terraform Format"),
-            task("Check Terragrunt format", "terragrunt hcl fmt --check in environments/.", "Terragrunt HCL Format"),
+            task(
+                "Check Terraform format",
+                "terraform fmt -check -recursive modules.",
+                "Terraform Format",
+            ),
+            task(
+                "Check Terragrunt format",
+                "terragrunt hcl fmt --check in environments/.",
+                "Terragrunt HCL Format",
+            ),
             task(
                 "Check mandatory tags",
                 "root.hcl must list the five mandatory tags and repo-name must equal the repository name.",
                 "Validate mandatory tags in root.hcl",
             ),
-            task("Check S3 remote state", 'root.hcl must keep backend = "s3".', "Validate S3 remote state"),
+            task(
+                "Check S3 remote state",
+                'root.hcl must keep backend = "s3".',
+                "Validate S3 remote state",
+            ),
         ],
     ),
     "ci_tfv": stage(
@@ -130,14 +162,20 @@ stages = {
         "ubuntu-latest, 15 min, Python 3.14, cfn-lint 1.48.1, SAM CLI 1.158.0, checkov 3.3.17",
         "Checks the four templates of the CloudFormation path. Runs whatever IAC_TOOL is.",
         [
-            task("Check out, set up Python", "Gets the code and Python 3.14.", ["Checkout Repository", "Setup Python"]),
+            task(
+                "Check out, set up Python",
+                "Gets the code and Python 3.14.",
+                ["Checkout Repository", "Setup Python"],
+            ),
             task(
                 "Install pinned tools",
                 "Two virtual environments: cfn-lint with SAM CLI, and checkov (their boto3 pins clash).",
                 "Install Pinned Tools",
             ),
             task(
-                "Run cfn-lint", "cert.yaml against us-east-1 rules, the other templates against us-east-2.", "cfn-lint"
+                "Run cfn-lint",
+                "cert.yaml against us-east-1 rules, the other templates against us-east-2.",
+                "cfn-lint",
             ),
             task(
                 "Run sam validate",
@@ -158,14 +196,24 @@ stages = {
         "ubuntu-latest, 15 min, Python 3.14 (pip cache)",
         "Checks the deploy and guard scripts in scripts/ with fake AWS clients: no credentials and no network.",
         [
-            task("Check out, set up Python", "Gets the code and Python 3.14.", ["Checkout Repository", "Setup Python"]),
-            task("Install pinned packages", "pip install -r scripts/requirements-dev.txt.", "Install Dependencies"),
+            task(
+                "Check out, set up Python",
+                "Gets the code and Python 3.14.",
+                ["Checkout Repository", "Setup Python"],
+            ),
+            task(
+                "Install pinned packages",
+                "pip install -r scripts/requirements-dev.txt.",
+                "Install Dependencies",
+            ),
             task(
                 "Run ruff lint and format",
                 "Lint, then format check of everything under scripts/.",
                 ["Ruff Lint", "Ruff Format"],
             ),
-            task("Run mypy strict", "Strict type check of scripts/ (scripts/pyproject.toml).", "Mypy"),
+            task(
+                "Run mypy strict", "Strict type check of scripts/ (scripts/pyproject.toml).", "Mypy"
+            ),
             task(
                 "Run tests",
                 "pytest scripts/tests: deploy driver, owner guard, leftover check, parameters and e2e tools; coverage under 85 percent fails.",
@@ -181,7 +229,11 @@ stages = {
         DM,
         "Every check that can fail before anything changes: tool, branch, configuration, account and owner. Installs run before the AWS credentials exist.",
         [
-            task("Check out the code", "actions/checkout of the pushed commit.", "Checkout Repository"),
+            task(
+                "Check out the code",
+                "actions/checkout of the pushed commit.",
+                "Checkout Repository",
+            ),
             task(
                 "Check the IAC_TOOL value",
                 "Only terraform or cloudformation pass; unset means cloudformation.",
@@ -317,7 +369,11 @@ stages = {
                 "Python 3.14 and scripts/requirements-dev.txt.",
                 ["Setup Python", "Install script dependencies"],
             ),
-            task("Sign in to AWS with OIDC", "Assumes the dev ROLE_ARN role.", "Configure AWS Credentials"),
+            task(
+                "Sign in to AWS with OIDC",
+                "Assumes the dev ROLE_ARN role.",
+                "Configure AWS Credentials",
+            ),
             task(
                 "Verify the AWS account",
                 "The caller account is masked in the log and must equal AWS_ACCOUNT_ID.",
@@ -349,7 +405,12 @@ stages = {
                 "Check the Terraform region",
                 OTF,
             ),
-            task("Install Terraform, Terragrunt", "Composite action setup-iac.", "Setup IaC Tooling", OTF),
+            task(
+                "Install Terraform, Terragrunt",
+                "Composite action setup-iac.",
+                "Setup IaC Tooling",
+                OTF,
+            ),
             task(
                 "Count users to be deleted",
                 "Reads the estimated number of users of the dev pool; informational, a failure does not stop the job.",
@@ -415,7 +476,11 @@ stages = {
                 "Checks out nubesegura-checkov-custom-rules at the pinned commit of v1.2.1 with the secret CHECKOV_RULES_READ_TOKEN (read-only token); without a working token this step fails.",
                 "Check out the rules",
             ),
-            task("Set up Python 3.12", "Python 3.12 with the pip cache of the rules requirements.", "Set up Python"),
+            task(
+                "Set up Python 3.12",
+                "Python 3.12 with the pip cache of the rules requirements.",
+                "Set up Python",
+            ),
             task(
                 "Install Checkov",
                 "pip install of the requirements.txt of the rules repository (Checkov 3.4.12 at v1.2.1).",
@@ -438,7 +503,10 @@ stages = {
 files = {
     "ci.yml": {
         "role": "Quality gates: Flutter page, auth BFF, both IaC paths and the deploy scripts. It never touches AWS.",
-        "triggers": ["pull request to develop or main", "called by deploy-dev.yml and deploy-prod.yml"],
+        "triggers": [
+            "pull request to develop or main",
+            "called by deploy-dev.yml and deploy-prod.yml",
+        ],
     },
     "deploy-dev.yml": {
         "role": "Entry point of dev: runs CI, then the deployment of dev. The deploy job runs on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today).",

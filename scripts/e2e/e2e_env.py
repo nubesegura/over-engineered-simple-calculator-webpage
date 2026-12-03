@@ -1,7 +1,8 @@
 """Environment-dependent names shared by the end-to-end tools of the webpage (dev only).
 
-The end-to-end test creates a test user and signs in with it, so it only ever targets dev: every tool takes the
-environment through `require_dev`, which refuses anything else (task 3.5 of spec 006).
+The end-to-end test creates a test user and signs in with it, so it only ever targets dev: every
+tool takes the environment through `require_dev`, which refuses anything else (task 3.5 of spec
+006).
 """
 
 from __future__ import annotations

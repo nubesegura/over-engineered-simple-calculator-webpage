@@ -4,16 +4,21 @@ Usage:
     python recorder.py start <output.mp4> [--area WxH+X+Y] [--max-seconds N]
     python recorder.py stop <output.mp4>
 
-start  launches a small detached supervisor process that runs ffmpeg (desktop capture, 15 fps, libx264 ultrafast,
-       yuv420p) and keeps ffmpeg's stdin open. The PIDs are written to <output.mp4>.pid and the ffmpeg messages to
-       <output.mp4>.ffmpeg.log. --area limits the capture to one rectangle (for example one monitor:
-       1920x1080+0+0); without it the whole virtual desktop is recorded. --max-seconds (default 3600) is a safety
-       limit passed to ffmpeg (-t) so a forgotten recording ends on its own.
-stop   creates <output.mp4>.stop; the supervisor sends "q" to ffmpeg, which finalises the mp4 (moov atom) and exits.
-       stop waits for that, removes the helper files and prints the file size and the duration (ffprobe, when found).
+start  launches a small detached supervisor process that runs ffmpeg (desktop capture, 15 fps,
+libx264 ultrafast,
+       yuv420p) and keeps ffmpeg's stdin open. The PIDs are written to <output.mp4>.pid and the
+       ffmpeg messages to <output.mp4>.ffmpeg.log. --area limits the capture to one rectangle (for
+       example one monitor: 1920x1080+0+0); without it the whole virtual desktop is recorded.
+       --max-seconds (default 3600) is a safety limit passed to ffmpeg (-t) so a forgotten recording
+       ends on its own.
+stop   creates <output.mp4>.stop; the supervisor sends "q" to ffmpeg, which finalises the mp4 (moov
+atom) and exits.
+       stop waits for that, removes the helper files and prints the file size and the duration
+       (ffprobe, when found).
 
-The file is never killed mid-write: if ffmpeg does not finish within the grace period, stop reports it and leaves the
-process running so the owner can decide (closing it by force would corrupt the mp4).
+The file is never killed mid-write: if ffmpeg does not finish within the grace period, stop reports
+it and leaves the process running so the owner can decide (closing it by force would corrupt the
+mp4).
 
 Exit codes: 0 ok, 1 runtime problem, 2 usage error.
 """
@@ -52,7 +57,10 @@ def find_ffmpeg() -> str:
     """Return the ffmpeg executable or exit with a clear message."""
     path = shutil.which("ffmpeg")
     if not path:
-        sys.exit("ffmpeg not found on the PATH: install it (https://ffmpeg.org/download.html) and open a new terminal")
+        sys.exit(
+            "ffmpeg not found on the PATH: install it (https://ffmpeg.org/download.html) and open "
+            "a new terminal"
+        )
     return path
 
 
@@ -114,7 +122,8 @@ def pid_alive(pid: int) -> bool:
 
 
 def supervise(output: Path, area: str | None, max_seconds: int) -> int:
-    """Run ffmpeg, keep its stdin open and send "q" when the stop file appears (internal command)."""
+    """Run ffmpeg, keep its stdin open and send "q" when the stop file appears (internal
+    command)."""
     paths = helper_paths(output)
     ffmpeg = find_ffmpeg()
     with paths["log"].open("ab") as log:
@@ -129,7 +138,9 @@ def supervise(output: Path, area: str | None, max_seconds: int) -> int:
             stderr=log,
             creationflags=no_window,
         )
-        paths["pid"].write_text(json.dumps({"supervisor": os.getpid(), "ffmpeg": process.pid}), encoding="utf-8")
+        paths["pid"].write_text(
+            json.dumps({"supervisor": os.getpid(), "ffmpeg": process.pid}), encoding="utf-8"
+        )
         while process.poll() is None:
             if paths["stop"].exists():
                 try:
@@ -148,17 +159,31 @@ def start(output: Path, area: str | None, max_seconds: int) -> int:
     find_ffmpeg()
     paths = helper_paths(output)
     if paths["pid"].exists():
-        print(f"a recording seems to be running already ({paths['pid']} exists); run stop first", file=sys.stderr)
+        print(
+            f"a recording seems to be running already ({paths['pid']} exists); run stop first",
+            file=sys.stderr,
+        )
         return 1
     output.parent.mkdir(parents=True, exist_ok=True)
     for name in ("stop", "log"):
         paths[name].unlink(missing_ok=True)
-    args = [sys.executable, str(Path(__file__).resolve()), "_supervise", str(output), "--max-seconds", str(max_seconds)]
+    args = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "_supervise",
+        str(output),
+        "--max-seconds",
+        str(max_seconds),
+    ]
     if area:
         args += ["--area", area]
     flags = 0
     if sys.platform == "win32":
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        flags = (
+            subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_NO_WINDOW
+        )
     subprocess.Popen(  # fixed argument list, no shell
         args,
         stdin=subprocess.DEVNULL,
@@ -177,11 +202,18 @@ def start(output: Path, area: str | None, max_seconds: int) -> int:
     time.sleep(START_CHECK_SECONDS)
     pids = json.loads(paths["pid"].read_text(encoding="utf-8"))
     if not pid_alive(int(pids["ffmpeg"])):
-        log_tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-800:] if paths["log"].exists() else ""
+        log_tail = (
+            paths["log"].read_text(encoding="utf-8", errors="replace")[-800:]
+            if paths["log"].exists()
+            else ""
+        )
         paths["pid"].unlink(missing_ok=True)
         print(f"ffmpeg exited right after starting:\n{log_tail}", file=sys.stderr)
         return 1
-    print(f"recording started: {output} (ffmpeg pid {pids['ffmpeg']}, {FRAMERATE} fps, max {max_seconds} s)")
+    print(
+        f"recording started: {output} (ffmpeg pid {pids['ffmpeg']}, {FRAMERATE} fps, max "
+        f"{max_seconds} s)"
+    )
     return 0
 
 
@@ -225,11 +257,14 @@ def stop(output: Path) -> int:
     pids = json.loads(paths["pid"].read_text(encoding="utf-8"))
     paths["stop"].write_text("stop\n", encoding="utf-8")
     deadline = time.monotonic() + STOP_GRACE_SECONDS
-    while time.monotonic() < deadline and (pid_alive(int(pids["ffmpeg"])) or pid_alive(int(pids["supervisor"]))):
+    while time.monotonic() < deadline and (
+        pid_alive(int(pids["ffmpeg"])) or pid_alive(int(pids["supervisor"]))
+    ):
         time.sleep(POLL_SECONDS)
     if pid_alive(int(pids["ffmpeg"])):
         print(
-            f"ffmpeg (pid {pids['ffmpeg']}) did not finish within {STOP_GRACE_SECONDS:.0f} s; it was left running so "
+            f"ffmpeg (pid {pids['ffmpeg']}) did not finish within {STOP_GRACE_SECONDS:.0f} s; it "
+            "was left running so "
             "the file is not corrupted. Check it and stop it by hand if needed.",
             file=sys.stderr,
         )
@@ -246,7 +281,8 @@ def stop(output: Path) -> int:
 
 
 def primary_monitor_area() -> str:
-    """Rectangle of the primary monitor in physical pixels (gdigrab offsets start at its top-left corner)."""
+    """Rectangle of the primary monitor in physical pixels (gdigrab offsets start at its top-left
+    corner)."""
     if sys.platform != "win32":
         sys.exit("--area primary needs Windows; pass an explicit WxH+X+Y")
     import ctypes  # Windows only
@@ -254,22 +290,32 @@ def primary_monitor_area() -> str:
     user32 = ctypes.windll.user32
     with contextlib.suppress(AttributeError, OSError):
         user32.SetProcessDPIAware()  # physical pixels instead of the scaled (125 %, 150 %) values
-    width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)  # SM_CXSCREEN, SM_CYSCREEN
+    width, height = (
+        user32.GetSystemMetrics(0),
+        user32.GetSystemMetrics(1),
+    )  # SM_CXSCREEN, SM_CYSCREEN
     return f"{width - width % 2}x{height - height % 2}+0+0"  # even sizes for yuv420p
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     """Parse and validate the command line."""
-    parser = argparse.ArgumentParser(description="Start or stop a full-screen ffmpeg recording (Windows gdigrab).")
-    parser.add_argument("command", choices=["start", "stop", "_supervise"], help="start or stop the recording")
+    parser = argparse.ArgumentParser(
+        description="Start or stop a full-screen ffmpeg recording (Windows gdigrab)."
+    )
+    parser.add_argument(
+        "command", choices=["start", "stop", "_supervise"], help="start or stop the recording"
+    )
     parser.add_argument("output", help="output file, must end in .mp4")
     parser.add_argument(
         "--area",
         default="primary",
-        help="what to capture: 'primary' (default: the main monitor, where the browser opens), 'all' (the whole "
+        help="what to capture: 'primary' (default: the main monitor, where the browser opens), "
+        "'all' (the whole "
         "virtual desktop) or a rectangle WxH+X+Y in physical pixels (for example 1920x1080+0+0)",
     )
-    parser.add_argument("--max-seconds", type=int, default=DEFAULT_MAX_SECONDS, help="safety limit of the recording")
+    parser.add_argument(
+        "--max-seconds", type=int, default=DEFAULT_MAX_SECONDS, help="safety limit of the recording"
+    )
     args = parser.parse_args(argv)
     if not args.output.lower().endswith(".mp4"):
         parser.error("the output file must end in .mp4")

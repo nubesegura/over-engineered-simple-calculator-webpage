@@ -7,14 +7,14 @@ layout is deterministic: draw containers first, then icons and boxes, then arrow
     from drawio_lib import Diagram, viewer_html
     d = Diagram("name", width, height)
     d.box(id, x, y, w, h, label, ...)         # container, group or text box
-    d.icon(id, cx, cy, "lambda", "compute", "label", lab="below|above|left|right")   # AWS icon (78 px)
-    d.edge(src_id, dst_id, exit_xy, entry_xy, waypoints, num=1, dashed=False, lp=0.0)
+    d.icon(id, cx, cy, "lambda", "compute", "label", lab="below|above|left|right")   # AWS icon (78
+    px) d.edge(src_id, dst_id, exit_xy, entry_xy, waypoints, num=1, dashed=False, lp=0.0)
     d.text(id, x, y, w, h, html)              # legend and notes
     xml = d.xml()                              # raises if the XML is not well formed
     html = viewer_html(xml, width, height)     # page to open in a browser and screenshot to PNG
 
-Edge points: exit_xy and entry_xy are fractions (0..1) of the source and target bounds; waypoints are
-absolute (x, y) corners, so that every segment is horizontal or vertical. `lp` slides the number
+Edge points: exit_xy and entry_xy are fractions (0..1) of the source and target bounds; waypoints
+are absolute (x, y) corners, so that every segment is horizontal or vertical. `lp` slides the number
 label along the edge (-1..1, 0 = middle) so it does not sit on a container border.
 Icon names are mxgraph.aws4 resource icons (lambda, s3, cloudfront, route_53, cognito, sns,
 cloudwatch_2, cloudformation, certificate_manager_3, secrets_manager, users, ...);
@@ -53,9 +53,12 @@ class Diagram:
         self._n += 1
         return f"{prefix}{self._n}"
 
-    def _add(self, cid: str, value: str, style: str, x: float, y: float, w: float, h: float) -> None:
+    def _add(
+        self, cid: str, value: str, style: str, x: float, y: float, w: float, h: float
+    ) -> None:
         self.cells.append(
-            f'<mxCell id="{cid}" value="{escape(value, quote=True)}" style="{style}" vertex="1" parent="1">'
+            f'<mxCell id="{cid}" value="{escape(value, quote=True)}" style="{style}" vertex="1" '
+            'parent="1">'
             f'<mxGeometry x="{x}" y="{y}" width="{w}" height="{h}" as="geometry"/></mxCell>'
         )
 
@@ -82,7 +85,8 @@ class Diagram:
         st = (
             f"rounded=1;arcSize={arc};whiteSpace=wrap;html=1;fillColor={fill};strokeColor={stroke};"
             f"strokeWidth={sw};dashed={1 if dashed else 0};verticalAlign={valign};align={align};"
-            f"fontSize={fs};fontStyle={1 if bold else 0};fontColor={fcolor};spacingLeft=14;spacingRight=14;"
+            f"fontSize={fs};fontStyle={1 if bold else 0};fontColor={fcolor};"
+            "spacingLeft=14;spacingRight=14;"
             f"spacingTop=8;spacingBottom=8;{extra}"
         )
         self._add(cid, label, st, x, y, w, h)
@@ -106,12 +110,18 @@ class Diagram:
         )
         self._add(cid, label, st, x, y, w, h)
 
-    def icon(self, cid: str, cx: float, cy: float, res: str, cat: str, label: str, lab: str = "below") -> None:
+    def icon(
+        self, cid: str, cx: float, cy: float, res: str, cat: str, label: str, lab: str = "below"
+    ) -> None:
         pos = {
-            "below": "verticalLabelPosition=bottom;verticalAlign=top;align=center;labelPosition=center;",
-            "above": "verticalLabelPosition=top;verticalAlign=bottom;align=center;labelPosition=center;",
-            "right": "labelPosition=right;verticalLabelPosition=middle;align=left;verticalAlign=middle;spacingLeft=10;",
-            "left": "labelPosition=left;verticalLabelPosition=middle;align=right;verticalAlign=middle;spacingRight=10;",
+            "below": "verticalLabelPosition=bottom;verticalAlign=top;align=center;"
+            "labelPosition=center;",
+            "above": "verticalLabelPosition=top;verticalAlign=bottom;align=center;"
+            "labelPosition=center;",
+            "right": "labelPosition=right;verticalLabelPosition=middle;align=left;"
+            "verticalAlign=middle;spacingLeft=10;",
+            "left": "labelPosition=left;verticalLabelPosition=middle;align=right;"
+            "verticalAlign=middle;spacingRight=10;",
         }[lab]
         st = (
             "sketch=0;outlineConnect=0;html=1;whiteSpace=nowrap;aspect=fixed;fontSize=13;"
@@ -140,11 +150,19 @@ class Diagram:
             f"entryX={entry[0]};entryY={entry[1]};entryDx=0;entryDy=0;"
             f"labelBackgroundColor=#ffffff;labelBorderColor={NAVY};fontStyle=1;fontSize=14;fontColor={NAVY};"
         )
-        geo = f'<mxGeometry x="{lp}" relative="1" as="geometry">' if lp else '<mxGeometry relative="1" as="geometry">'
+        geo = (
+            f'<mxGeometry x="{lp}" relative="1" as="geometry">'
+            if lp
+            else '<mxGeometry relative="1" as="geometry">'
+        )
         if lp:
             geo += '<mxPoint x="0" y="0" as="offset"/>'
         if pts:
-            geo += '<Array as="points">' + "".join(f'<mxPoint x="{x}" y="{y}"/>' for x, y in pts) + "</Array>"
+            geo += (
+                '<Array as="points">'
+                + "".join(f'<mxPoint x="{x}" y="{y}"/>' for x, y in pts)
+                + "</Array>"
+            )
         geo += "</mxGeometry>"
         value = "" if num is None else str(num)
         self.cells.append(
@@ -156,9 +174,12 @@ class Diagram:
         body = "".join(self.cells)
         raw = (
             f'<mxfile host="app.diagrams.net"><diagram id="{self.name}" name="{self.name}">'
-            f'<mxGraphModel dx="{self.w}" dy="{self.h}" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" '
-            f'arrows="1" fold="1" page="1" pageScale="1" pageWidth="{self.w}" pageHeight="{self.h}" '
-            f'background="#ffffff" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+            f'<mxGraphModel dx="{self.w}" dy="{self.h}" grid="1" gridSize="10" guides="1" '
+            'tooltips="1" connect="1" '
+            f'arrows="1" fold="1" page="1" pageScale="1" pageWidth="{self.w}" '
+            f'pageHeight="{self.h}" '
+            'background="#ffffff" math="0" shadow="0"><root><mxCell id="0"/><mxCell id="1" '
+            'parent="0"/>'
             f"{body}</root></mxGraphModel></diagram></mxfile>"
         )
         xml.dom.minidom.parseString(raw)  # noqa: S318 - well-formedness check of our own output
@@ -166,10 +187,13 @@ class Diagram:
 
 
 def viewer_html(xml_text: str, w: int, h: int) -> str:
-    cfg = json.dumps({"highlight": "#0000ff", "nav": False, "resize": True, "toolbar": "", "xml": xml_text})
+    cfg = json.dumps(
+        {"highlight": "#0000ff", "nav": False, "resize": True, "toolbar": "", "xml": xml_text}
+    )
     return (
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<style>html,body{margin:0;background:#fff}</style></head><body>"
-        f"<div class='mxgraph' style='width:{w}px;height:{h}px' data-mxgraph='{escape(cfg, quote=True)}'></div>"
+        f"<div class='mxgraph' style='width:{w}px;height:{h}px' "
+        f"data-mxgraph='{escape(cfg, quote=True)}'></div>"
         "<script src='https://viewer.diagrams.net/js/viewer-static.min.js'></script></body></html>"
     )

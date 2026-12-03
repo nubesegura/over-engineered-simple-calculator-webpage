@@ -42,6 +42,7 @@ Thumbs.db
 # Local working folders (not versioned)
 specs/
 ai-related-docs/
+CLAUDE.md
 
 # Python (src/auth_bff)
 .venv/
