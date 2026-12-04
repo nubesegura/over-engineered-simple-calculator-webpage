@@ -75,11 +75,6 @@ stages = {
                 "Install Dependencies",
             ),
             task(
-                "Audit dependencies",
-                "pip-audit (pinned) over requirements-dev.txt in strict mode: any known vulnerability fails the job.",
-                "Audit Dependencies",
-            ),
-            task(
                 "Run ruff lint and format",
                 "Lint, then format check of the BFF code.",
                 ["Ruff Lint", "Ruff Format"],
@@ -498,6 +493,135 @@ stages = {
             ),
         ],
     ),
+    # ------------------------------------------------------------------ security-scan.yml (five parallel jobs)
+    "ss_drift": stage(
+        "security-scan.yml",
+        "drift",
+        "Template drift",
+        "ubuntu-latest, 10 min; rules repository at a pinned commit (RULES_COMMIT)",
+        "Checks that the generated security-scan files of this repository equal the output of the shared template at the pinned commit.",
+        [
+            task(
+                "Check the rules token",
+                "Token present: continue. Missing on a pull request (Dependabot or fork): a warning in the job summary and the next steps are skipped. Missing on a push, the schedule or a manual run: the job fails.",
+                "Check that the rules token is available",
+            ),
+            task(
+                "Check out both repositories",
+                "This repository, and nubesegura-checkov-custom-rules at the pinned commit with the read-only token.",
+                ["Check out the repository", "Check out the rules at the pinned commit"],
+                "the token is available",
+            ),
+            task(
+                "Set up Python, install generator",
+                "Python 3.14 and the hash-pinned generator dependencies.",
+                ["Set up Python", "Install the generator dependencies"],
+                "the token is available",
+            ),
+            task(
+                "Compare with the template",
+                "generate --check lists every generated file that differs, is missing or is unexpected; any difference fails the job.",
+                "Compare this copy with the template output",
+                "the token is available",
+            ),
+        ],
+    ),
+    "ss_pip": stage(
+        "security-scan.yml",
+        "pip-audit",
+        "pip-audit",
+        "ubuntu-latest, 30 min, Python 3.14",
+        "Audits every Python dependency manifest of the repository (auth BFF, scripts, e2e).",
+        [
+            task(
+                "Check out, set up Python",
+                "Gets the code and Python 3.14.",
+                ["Check out the repository", "Set up Python"],
+            ),
+            task(
+                "Install the scan tools",
+                "pip install --require-hashes of pip-audit and PyYAML.",
+                "Install the scan tools",
+            ),
+            task(
+                "Audit every manifest",
+                "pip-audit over each manifest found; any known vulnerability not in the reviewed ignore list (reason and expiry of at most 90 days) fails the job.",
+                "Audit every dependency manifest",
+            ),
+        ],
+    ),
+    "ss_snyk": stage(
+        "security-scan.yml",
+        "snyk",
+        "Snyk Open Source",
+        "ubuntu-latest, 45 min, Python 3.14; public repository: runs on every event",
+        "Snyk Open Source test of every manifest. Without the secret SNYK_TOKEN it only warns.",
+        [
+            task(
+                "Check out, set up Python",
+                "Gets the code with full history and Python 3.14.",
+                ["Check out the repository", "Set up Python"],
+            ),
+            task(
+                "Install the scan tools",
+                "pip install --require-hashes of pip-audit and PyYAML.",
+                "Install the scan tools",
+            ),
+            task(
+                "Test every manifest",
+                "Downloads the pinned Snyk CLI (SHA-256 checked) and tests each manifest. No SNYK_TOKEN: a warning in the job summary and the job passes. High, critical or unknown severity fails the job; medium and low are only listed.",
+                "Test every dependency manifest",
+            ),
+        ],
+    ),
+    "ss_gitleaks": stage(
+        "security-scan.yml",
+        "gitleaks",
+        "gitleaks",
+        "ubuntu-latest, 20 min, Python 3.14",
+        "Scans the commits of the event for secrets with the pinned gitleaks, redacted.",
+        [
+            task(
+                "Check out with history",
+                "Gets the code with its full history and Python 3.14.",
+                ["Check out the repository with its full history", "Set up Python"],
+            ),
+            task(
+                "Install the scan tools",
+                "pip install --require-hashes of pip-audit and PyYAML.",
+                "Install the scan tools",
+            ),
+            task(
+                "Scan the commits",
+                "Pull request: the commits between base and head; push: before..after (a new branch scans the full history); schedule and manual run: the full history. The report shows file, line, commit and rule, never the value. Any finding fails the job.",
+                "Scan the commits of this event",
+            ),
+        ],
+    ),
+    "ss_dep": stage(
+        "security-scan.yml",
+        "dependabot-coverage",
+        "Dependabot coverage",
+        "ubuntu-latest, 10 min, Python 3.14",
+        "Checks that .github/dependabot.yml follows the family rules and covers every manifest folder.",
+        [
+            task(
+                "Check out, set up Python",
+                "Gets the code and Python 3.14.",
+                ["Check out the repository", "Set up Python"],
+            ),
+            task(
+                "Install the scan tools",
+                "pip install --require-hashes of pip-audit and PyYAML.",
+                "Install the scan tools",
+            ),
+            task(
+                "Check the Dependabot file",
+                "Every manifest folder must be covered (or be a listed known limitation: the Terragrunt environment lock files), every directory must exist, and weekly, grouped, limit 5, target develop and prefix deps must be set.",
+                "Check the Dependabot configuration",
+            ),
+        ],
+    ),
 }
 
 files = {
@@ -531,6 +655,15 @@ files = {
     "custom-rules-scan.yml": {
         "role": "Organization custom Checkov rules on the infrastructure code, run with the tool of the private repository nubesegura-checkov-custom-rules at a pinned commit (v1.2.1); the shared workflow of that repository cannot be called from this public repository. A separate workflow: no deployment waits for it; it blocks a merge only if it is made a required status check of the branch.",
         "triggers": ["pull request to develop or main", "push to develop or main"],
+    },
+    "security-scan.yml": {
+        "role": "Security scan of the dependencies and the history: template drift, pip-audit, Snyk Open Source, gitleaks and the Dependabot coverage check. Generated from the shared template; separate from CI and the deploys, nothing waits for it.",
+        "triggers": [
+            "pull request to develop or main",
+            "push to develop or main",
+            "weekly schedule (Monday 06:00 UTC, runs from the default branch)",
+            "manual",
+        ],
     },
     "destroy-dev.yml": {
         "role": "Manual teardown of dev: plan by default, typed confirmation to destroy. prod has no destroy workflow.",

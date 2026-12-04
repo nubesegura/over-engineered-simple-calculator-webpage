@@ -69,9 +69,9 @@ details{background:var(--panel);border:1px solid var(--line);margin-bottom:8px;p
 <script>
 const DATA = {
  "title": "Web page: GitHub Actions pipelines",
- "subtitle": "Six workflows: CI, Deploy DEV, Deploy PROD, the reusable deployment, Destroy DEV and the custom rules scan",
- "asOf": "2026-12-02",
- "source": ".github/workflows/*.yml, .github/actions/setup-iac and scripts/ (working tree, develop); the scan tool of nubesegura-checkov-custom-rules at v1.2.1",
+ "subtitle": "Seven workflows: CI, Deploy DEV, Deploy PROD, the reusable deployment, Destroy DEV, the custom rules scan and the security scan",
+ "asOf": "2026-12-04",
+ "source": ".github/workflows/*.yml, .github/actions/setup-iac and scripts/ (working tree, develop); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit c39cd671908760a22695152bf11cb70718078bfc",
  "files": {
   "ci.yml": {
    "role": "Quality gates: Flutter page, auth BFF, both IaC paths and the deploy scripts. It never touches AWS.",
@@ -115,6 +115,16 @@ const DATA = {
    "triggers": [
     "pull request to develop or main",
     "push to develop or main"
+   ],
+   "calls": []
+  },
+  "security-scan.yml": {
+   "role": "Security scan of the dependencies and the history: template drift, pip-audit, Snyk Open Source, gitleaks and the Dependabot coverage check. Generated from the shared template; separate from CI and the deploys, nothing waits for it.",
+   "triggers": [
+    "pull request to develop or main",
+    "push to develop or main",
+    "weekly schedule (Monday 06:00 UTC, runs from the default branch)",
+    "manual"
    ],
    "calls": []
   },
@@ -218,16 +228,6 @@ const DATA = {
      ]
     },
     {
-     "t": "Audit dependencies",
-     "do": "pip-audit (pinned) over requirements-dev.txt in strict mode: any known vulnerability fails the job.",
-     "steps": [
-      "Audit Dependencies"
-     ],
-     "lines": [
-      85
-     ]
-    },
-    {
      "t": "Run ruff lint and format",
      "do": "Lint, then format check of the BFF code.",
      "steps": [
@@ -235,8 +235,8 @@ const DATA = {
       "Ruff Format"
      ],
      "lines": [
-      90,
-      93
+      85,
+      88
      ]
     },
     {
@@ -246,7 +246,7 @@ const DATA = {
       "Mypy"
      ],
      "lines": [
-      96
+      91
      ]
     },
     {
@@ -256,7 +256,7 @@ const DATA = {
       "Import Linter"
      ],
      "lines": [
-      99
+      94
      ]
     },
     {
@@ -266,7 +266,7 @@ const DATA = {
       "Test"
      ],
      "lines": [
-      102
+      97
      ]
     }
    ]
@@ -286,8 +286,8 @@ const DATA = {
       "Setup IaC Tooling"
      ],
      "lines": [
-      109,
-      112
+      104,
+      107
      ]
     },
     {
@@ -297,7 +297,7 @@ const DATA = {
       "Terraform Format"
      ],
      "lines": [
-      118
+      113
      ]
     },
     {
@@ -307,7 +307,7 @@ const DATA = {
       "Terragrunt HCL Format"
      ],
      "lines": [
-      121
+      116
      ]
     },
     {
@@ -317,7 +317,7 @@ const DATA = {
       "Validate mandatory tags in root.hcl"
      ],
      "lines": [
-      125
+      120
      ]
     },
     {
@@ -327,7 +327,7 @@ const DATA = {
       "Validate S3 remote state"
      ],
      "lines": [
-      141
+      136
      ]
     }
    ]
@@ -347,8 +347,8 @@ const DATA = {
       "Setup IaC Tooling"
      ],
      "lines": [
-      154,
-      157
+      149,
+      152
      ]
     },
     {
@@ -358,7 +358,7 @@ const DATA = {
       "Validate Modules"
      ],
      "lines": [
-      163
+      158
      ]
     },
     {
@@ -368,7 +368,7 @@ const DATA = {
       "Validate Frontend Module"
      ],
      "lines": [
-      176
+      171
      ]
     }
    ]
@@ -388,8 +388,8 @@ const DATA = {
       "Setup Python"
      ],
      "lines": [
-      216,
-      219
+      211,
+      214
      ]
     },
     {
@@ -399,7 +399,7 @@ const DATA = {
       "Install Pinned Tools"
      ],
      "lines": [
-      224
+      219
      ]
     },
     {
@@ -409,7 +409,7 @@ const DATA = {
       "cfn-lint"
      ],
      "lines": [
-      238
+      233
      ]
     },
     {
@@ -419,7 +419,7 @@ const DATA = {
       "SAM Validate (lint)"
      ],
      "lines": [
-      244
+      239
      ]
     },
     {
@@ -429,7 +429,7 @@ const DATA = {
       "Checkov"
      ],
      "lines": [
-      247
+      242
      ]
     }
    ]
@@ -449,8 +449,8 @@ const DATA = {
       "Setup Python"
      ],
      "lines": [
-      257,
-      260
+      252,
+      255
      ]
     },
     {
@@ -460,7 +460,7 @@ const DATA = {
       "Install Dependencies"
      ],
      "lines": [
-      267
+      262
      ]
     },
     {
@@ -471,8 +471,8 @@ const DATA = {
       "Ruff Format"
      ],
      "lines": [
-      270,
-      273
+      265,
+      268
      ]
     },
     {
@@ -482,7 +482,7 @@ const DATA = {
       "Mypy"
      ],
      "lines": [
-      276
+      271
      ]
     },
     {
@@ -492,7 +492,7 @@ const DATA = {
       "Test"
      ],
      "lines": [
-      279
+      274
      ]
     }
    ]
@@ -987,6 +987,226 @@ const DATA = {
      ]
     }
    ]
+  },
+  "ss_drift": {
+   "file": "security-scan.yml",
+   "job": "drift",
+   "name": "Template drift",
+   "meta": "ubuntu-latest, 10 min; rules repository at a pinned commit (RULES_COMMIT)",
+   "summary": "Checks that the generated security-scan files of this repository equal the output of the shared template at the pinned commit.",
+   "tasks": [
+    {
+     "t": "Check the rules token",
+     "do": "Token present: continue. Missing on a pull request (Dependabot or fork): a warning in the job summary and the next steps are skipped. Missing on a push, the schedule or a manual run: the job fails.",
+     "steps": [
+      "Check that the rules token is available"
+     ],
+     "lines": [
+      33
+     ]
+    },
+    {
+     "t": "Check out both repositories",
+     "do": "This repository, and nubesegura-checkov-custom-rules at the pinned commit with the read-only token.",
+     "steps": [
+      "Check out the repository",
+      "Check out the rules at the pinned commit"
+     ],
+     "if": "the token is available",
+     "lines": [
+      49,
+      54
+     ]
+    },
+    {
+     "t": "Set up Python, install generator",
+     "do": "Python 3.14 and the hash-pinned generator dependencies.",
+     "steps": [
+      "Set up Python",
+      "Install the generator dependencies"
+     ],
+     "if": "the token is available",
+     "lines": [
+      63,
+      68
+     ]
+    },
+    {
+     "t": "Compare with the template",
+     "do": "generate --check lists every generated file that differs, is missing or is unexpected; any difference fails the job.",
+     "steps": [
+      "Compare this copy with the template output"
+     ],
+     "if": "the token is available",
+     "lines": [
+      71
+     ]
+    }
+   ]
+  },
+  "ss_pip": {
+   "file": "security-scan.yml",
+   "job": "pip-audit",
+   "name": "pip-audit",
+   "meta": "ubuntu-latest, 30 min, Python 3.14",
+   "summary": "Audits every Python dependency manifest of the repository (auth BFF, scripts, e2e).",
+   "tasks": [
+    {
+     "t": "Check out, set up Python",
+     "do": "Gets the code and Python 3.14.",
+     "steps": [
+      "Check out the repository",
+      "Set up Python"
+     ],
+     "lines": [
+      83,
+      87
+     ]
+    },
+    {
+     "t": "Install the scan tools",
+     "do": "pip install --require-hashes of pip-audit and PyYAML.",
+     "steps": [
+      "Install the scan tools"
+     ],
+     "lines": [
+      91
+     ]
+    },
+    {
+     "t": "Audit every manifest",
+     "do": "pip-audit over each manifest found; any known vulnerability not in the reviewed ignore list (reason and expiry of at most 90 days) fails the job.",
+     "steps": [
+      "Audit every dependency manifest"
+     ],
+     "lines": [
+      93
+     ]
+    }
+   ]
+  },
+  "ss_snyk": {
+   "file": "security-scan.yml",
+   "job": "snyk",
+   "name": "Snyk Open Source",
+   "meta": "ubuntu-latest, 45 min, Python 3.14; public repository: runs on every event",
+   "summary": "Snyk Open Source test of every manifest. Without the secret SNYK_TOKEN it only warns.",
+   "tasks": [
+    {
+     "t": "Check out, set up Python",
+     "do": "Gets the code with full history and Python 3.14.",
+     "steps": [
+      "Check out the repository",
+      "Set up Python"
+     ],
+     "lines": [
+      102,
+      107
+     ]
+    },
+    {
+     "t": "Install the scan tools",
+     "do": "pip install --require-hashes of pip-audit and PyYAML.",
+     "steps": [
+      "Install the scan tools"
+     ],
+     "lines": [
+      111
+     ]
+    },
+    {
+     "t": "Test every manifest",
+     "do": "Downloads the pinned Snyk CLI (SHA-256 checked) and tests each manifest. No SNYK_TOKEN: a warning in the job summary and the job passes. High, critical or unknown severity fails the job; medium and low are only listed.",
+     "steps": [
+      "Test every dependency manifest"
+     ],
+     "lines": [
+      113
+     ]
+    }
+   ]
+  },
+  "ss_gitleaks": {
+   "file": "security-scan.yml",
+   "job": "gitleaks",
+   "name": "gitleaks",
+   "meta": "ubuntu-latest, 20 min, Python 3.14",
+   "summary": "Scans the commits of the event for secrets with the pinned gitleaks, redacted.",
+   "tasks": [
+    {
+     "t": "Check out with history",
+     "do": "Gets the code with its full history and Python 3.14.",
+     "steps": [
+      "Check out the repository with its full history",
+      "Set up Python"
+     ],
+     "lines": [
+      126,
+      131
+     ]
+    },
+    {
+     "t": "Install the scan tools",
+     "do": "pip install --require-hashes of pip-audit and PyYAML.",
+     "steps": [
+      "Install the scan tools"
+     ],
+     "lines": [
+      135
+     ]
+    },
+    {
+     "t": "Scan the commits",
+     "do": "Pull request: the commits between base and head; push: before..after (a new branch scans the full history); schedule and manual run: the full history. The report shows file, line, commit and rule, never the value. Any finding fails the job.",
+     "steps": [
+      "Scan the commits of this event"
+     ],
+     "lines": [
+      137
+     ]
+    }
+   ]
+  },
+  "ss_dep": {
+   "file": "security-scan.yml",
+   "job": "dependabot-coverage",
+   "name": "Dependabot coverage",
+   "meta": "ubuntu-latest, 10 min, Python 3.14",
+   "summary": "Checks that .github/dependabot.yml follows the family rules and covers every manifest folder.",
+   "tasks": [
+    {
+     "t": "Check out, set up Python",
+     "do": "Gets the code and Python 3.14.",
+     "steps": [
+      "Check out the repository",
+      "Set up Python"
+     ],
+     "lines": [
+      151,
+      155
+     ]
+    },
+    {
+     "t": "Install the scan tools",
+     "do": "pip install --require-hashes of pip-audit and PyYAML.",
+     "steps": [
+      "Install the scan tools"
+     ],
+     "lines": [
+      159
+     ]
+    },
+    {
+     "t": "Check the Dependabot file",
+     "do": "Every manifest folder must be covered (or be a listed known limitation: the Terragrunt environment lock files), every directory must exist, and weekly, grouped, limit 5, target develop and prefix deps must be set.",
+     "steps": [
+      "Check the Dependabot configuration"
+     ],
+     "lines": [
+      161
+     ]
+    }
+   ]
   }
  },
  "scenarios": [
@@ -1098,61 +1318,6 @@ const DATA = {
    ]
   },
   {
-   "id": "ci-audit",
-   "group": "Pull requests (CI)",
-   "title": "Vulnerable BFF dependency",
-   "desc": "pip-audit finds a known vulnerability in a pinned package of src/auth_bff/requirements-dev.txt.",
-   "result": "Red until the package is updated; the other jobs still finish.",
-   "trigger": {
-    "type": "pr",
-    "title": "Pull request",
-    "ref": "to develop or main",
-    "inputs": [],
-    "entry": "ci.yml"
-   },
-   "stages": [
-    {
-     "id": "flutter",
-     "stage": "ci_flutter",
-     "lane": 0,
-     "via": "ci.yml"
-    },
-    {
-     "id": "bff",
-     "stage": "ci_bff",
-     "lane": 1,
-     "via": "ci.yml",
-     "outcome": "failed",
-     "failAt": 2,
-     "note": "pip-audit --strict fails on the first known vulnerability."
-    },
-    {
-     "id": "iac",
-     "stage": "ci_iac",
-     "lane": 2,
-     "via": "ci.yml"
-    },
-    {
-     "id": "tfv",
-     "stage": "ci_tfv",
-     "lane": 3,
-     "via": "ci.yml"
-    },
-    {
-     "id": "cfn",
-     "stage": "ci_cfn",
-     "lane": 4,
-     "via": "ci.yml"
-    },
-    {
-     "id": "scr",
-     "stage": "ci_scr",
-     "lane": 5,
-     "via": "ci.yml"
-    }
-   ]
-  },
-  {
    "id": "ci-bff",
    "group": "Pull requests (CI)",
    "title": "BFF test or coverage fails",
@@ -1178,7 +1343,7 @@ const DATA = {
      "lane": 1,
      "via": "ci.yml",
      "outcome": "failed",
-     "failAt": 6,
+     "failAt": 5,
      "note": "pytest fails, or --cov-fail-under=85 is not met."
     },
     {
@@ -3914,6 +4079,256 @@ const DATA = {
      "outcome": "failed",
      "failAt": 5,
      "note": "The scan stops with an error before any decision."
+    }
+   ]
+  },
+  {
+   "id": "ss-pr",
+   "group": "Security scan",
+   "title": "Pull request, all green",
+   "desc": "A pull request to develop or main. The five jobs run in parallel. Without SNYK_TOKEN the Snyk job writes the warning \"SNYK_TOKEN is not set\" and passes; gitleaks scans only the commits of the pull request.",
+   "result": "Five green checks. Nothing is deployed.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request",
+    "ref": "to develop or main",
+    "inputs": [
+     "CHECKOV_RULES_READ_TOKEN set",
+     "SNYK_TOKEN not set (warning only)"
+    ],
+    "entry": "security-scan.yml"
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4,
+     "via": "security-scan.yml"
+    }
+   ]
+  },
+  {
+   "id": "ss-leak",
+   "group": "Security scan",
+   "title": "Secret in a commit",
+   "desc": "A commit of the pull request contains something gitleaks recognises as a secret and the allowlist of .github/security-scan/.gitleaks.toml has no entry for it.",
+   "result": "Red; the job summary lists file, line, commit and rule, never the value. Rotate the secret, then clean the history or add a reasoned allowlist entry if it is a false positive. Deduced, not observed.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request",
+    "ref": "to develop or main",
+    "inputs": [
+     "CHECKOV_RULES_READ_TOKEN set"
+    ],
+    "entry": "security-scan.yml"
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "via": "security-scan.yml",
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "gitleaks exits 1 with at least one finding."
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4,
+     "via": "security-scan.yml"
+    }
+   ]
+  },
+  {
+   "id": "ss-pip",
+   "group": "Security scan",
+   "title": "Vulnerable Python dependency",
+   "desc": "pip-audit finds a known vulnerability in a package of a manifest (src/auth_bff, scripts or scripts/e2e) and the ignore list has no valid entry for it.",
+   "result": "Red until the package is updated or a reviewed, expiring ignore entry is added; the other jobs still finish. Deduced, not observed.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request",
+    "ref": "to develop or main",
+    "inputs": [
+     "CHECKOV_RULES_READ_TOKEN set"
+    ],
+    "entry": "security-scan.yml"
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1,
+     "via": "security-scan.yml",
+     "outcome": "failed",
+     "failAt": 2,
+     "note": "pip-audit reports a vulnerability that is not ignored."
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4,
+     "via": "security-scan.yml"
+    }
+   ]
+  },
+  {
+   "id": "ss-drift",
+   "group": "Security scan",
+   "title": "Generated files edited by hand",
+   "desc": "A pull request changes the workflow or the helper package under .github/security-scan so that it no longer equals the template output at the pinned commit.",
+   "result": "Red; the summary lists the files that differ. Regenerate from the template instead of editing. Deduced, not observed.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request",
+    "ref": "to develop or main",
+    "inputs": [
+     "CHECKOV_RULES_READ_TOKEN set"
+    ],
+    "entry": "security-scan.yml"
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0,
+     "via": "security-scan.yml",
+     "outcome": "failed",
+     "failAt": 3,
+     "note": "generate --check finds a difference."
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4,
+     "via": "security-scan.yml"
+    }
+   ]
+  },
+  {
+   "id": "ss-dependabot",
+   "group": "Security scan",
+   "title": "Pull request from Dependabot",
+   "desc": "Dependabot pull requests have no access to the Actions secrets, so the rules token is empty.",
+   "result": "The drift job warns in its summary and skips its checks (they run again after the merge); the other four jobs run as usual.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request",
+    "ref": "to develop",
+    "inputs": [
+     "CHECKOV_RULES_READ_TOKEN not available (Dependabot or fork)"
+    ],
+    "entry": "security-scan.yml"
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4,
+     "via": "security-scan.yml"
     }
    ]
   }
