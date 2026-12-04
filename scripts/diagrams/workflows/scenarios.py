@@ -150,18 +150,11 @@ c(
     ci("ci.yml", "flutter", 3, "A widget or unit test of the page fails."),
 )
 c(
-    "ci-audit",
-    "Vulnerable BFF dependency",
-    "pip-audit finds a known vulnerability in a pinned package of src/auth_bff/requirements-dev.txt.",
-    "Red until the package is updated; the other jobs still finish.",
-    ci("ci.yml", "bff", 2, "pip-audit --strict fails on the first known vulnerability."),
-)
-c(
     "ci-bff",
     "BFF test or coverage fails",
     "A BFF test fails or the coverage of auth_bff and handler drops under 85 percent.",
     "Red; the other jobs still finish.",
-    ci("ci.yml", "bff", 6, "pytest fails, or --cov-fail-under=85 is not met."),
+    ci("ci.yml", "bff", 5, "pytest fails, or --cov-fail-under=85 is not met."),
 )
 c(
     "ci-tags",
@@ -738,11 +731,100 @@ rs(
     at=5,
 )
 
+# ---------------------------------------------------------------------------------------------- Security scan
+SS = "security-scan.yml"
+SS_JOBS = (
+    ("drift", "ss_drift"),
+    ("pip", "ss_pip"),
+    ("snyk", "ss_snyk"),
+    ("leaks", "ss_gitleaks"),
+    ("dep", "ss_dep"),
+)
+
+
+def ss(
+    id: str,
+    title: str,
+    desc: str,
+    res: str,
+    ttype: str,
+    ref: str,
+    inputs: list[str],
+    fail: str | None = None,
+    at: int | None = None,
+    note: str | None = None,
+) -> None:
+    """One run of the security scan: five parallel jobs; fail/at = the job that fails and its 0-based task."""
+    out: list[dict[str, Any]] = []
+    for lane, (i, st) in enumerate(SS_JOBS):
+        d: dict[str, Any] = {"id": i, "stage": st, "lane": lane, "via": SS}
+        if i == fail:
+            d.update(outcome="failed", failAt=at, note=note)
+        out.append(d)
+    tt = "Pull request" if ttype == "pr" else f"Push to {ref}"
+    add(id, "Security scan", title, desc, res, ttype, tt, ref, inputs, SS, out)
+
+
+ss(
+    "ss-pr",
+    "Pull request, all green",
+    'A pull request to develop or main. The five jobs run in parallel. Without SNYK_TOKEN the Snyk job writes the warning "SNYK_TOKEN is not set" and passes; gitleaks scans only the commits of the pull request.',
+    "Five green checks. Nothing is deployed.",
+    "pr",
+    "to develop or main",
+    ["CHECKOV_RULES_READ_TOKEN set", "SNYK_TOKEN not set (warning only)"],
+)
+ss(
+    "ss-leak",
+    "Secret in a commit",
+    "A commit of the pull request contains something gitleaks recognises as a secret and the allowlist of .github/security-scan/.gitleaks.toml has no entry for it.",
+    "Red; the job summary lists file, line, commit and rule, never the value. Rotate the secret, then clean the history or add a reasoned allowlist entry if it is a false positive. Deduced, not observed.",
+    "pr",
+    "to develop or main",
+    ["CHECKOV_RULES_READ_TOKEN set"],
+    "leaks",
+    2,
+    "gitleaks exits 1 with at least one finding.",
+)
+ss(
+    "ss-pip",
+    "Vulnerable Python dependency",
+    "pip-audit finds a known vulnerability in a package of a manifest (src/auth_bff, scripts or scripts/e2e) and the ignore list has no valid entry for it.",
+    "Red until the package is updated or a reviewed, expiring ignore entry is added; the other jobs still finish. Deduced, not observed.",
+    "pr",
+    "to develop or main",
+    ["CHECKOV_RULES_READ_TOKEN set"],
+    "pip",
+    2,
+    "pip-audit reports a vulnerability that is not ignored.",
+)
+ss(
+    "ss-drift",
+    "Generated files edited by hand",
+    "A pull request changes the workflow or the helper package under .github/security-scan so that it no longer equals the template output at the pinned commit.",
+    "Red; the summary lists the files that differ. Regenerate from the template instead of editing. Deduced, not observed.",
+    "pr",
+    "to develop or main",
+    ["CHECKOV_RULES_READ_TOKEN set"],
+    "drift",
+    3,
+    "generate --check finds a difference.",
+)
+ss(
+    "ss-dependabot",
+    "Pull request from Dependabot",
+    "Dependabot pull requests have no access to the Actions secrets, so the rules token is empty.",
+    "The drift job warns in its summary and skips its checks (they run again after the merge); the other four jobs run as usual.",
+    "pr",
+    "to develop",
+    ["CHECKOV_RULES_READ_TOKEN not available (Dependabot or fork)"],
+)
+
 DATA: dict[str, Any] = {
     "title": "Web page: GitHub Actions pipelines",
-    "subtitle": "Six workflows: CI, Deploy DEV, Deploy PROD, the reusable deployment, Destroy DEV and the custom rules scan",
-    "asOf": "2026-12-02",
-    "source": ".github/workflows/*.yml, .github/actions/setup-iac and scripts/ (working tree, develop); the scan tool of nubesegura-checkov-custom-rules at v1.2.1",
+    "subtitle": "Seven workflows: CI, Deploy DEV, Deploy PROD, the reusable deployment, Destroy DEV, the custom rules scan and the security scan",
+    "asOf": "2026-12-04",
+    "source": ".github/workflows/*.yml, .github/actions/setup-iac and scripts/ (working tree, develop); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit c39cd671908760a22695152bf11cb70718078bfc",
     "files": files,
     "stages": stages,
     "scenarios": sc,

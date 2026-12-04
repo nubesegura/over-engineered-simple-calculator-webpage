@@ -61,7 +61,7 @@ jobs:
         run: flutter build web --release --no-web-resources-cdn
 
   auth-bff:
-    name: Auth BFF (ruff, mypy, import-linter, pytest, pip-audit)
+    name: Auth BFF (ruff, mypy, import-linter, pytest)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -81,11 +81,6 @@ jobs:
         run: |
           pip install -r requirements-dev.txt
           pip install --no-deps -e .
-
-      - name: Audit Dependencies
-        run: |
-          pip install pip-audit==2.10.1
-          pip-audit -r requirements-dev.txt --no-deps --disable-pip --strict
 
       - name: Ruff Lint
         run: ruff check .

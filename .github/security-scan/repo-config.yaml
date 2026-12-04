@@ -1,0 +1,6 @@
+# Generated from repos.yaml of the security-scan template. Do not edit by hand.
+manifest_exclusions: []
+dependabot_known_limitations:
+- path: environments/**
+  reason: Terragrunt environment folders carry only a provider lock file, which Dependabot cannot update.
+  ecosystem: terraform
