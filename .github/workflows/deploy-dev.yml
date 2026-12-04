@@ -1,0 +1,26 @@
+name: Deploy DEV
+
+# Gitflow: every push to develop deploys dev (only when the repository variable DEPLOY_ON_PUSH is 'true'; a manual run always deploys) with the tool named by the IAC_TOOL variable of the
+# dev GitHub environment (default cloudformation; see deploy.yml).
+on:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    # A push deploys only when the repository variable DEPLOY_ON_PUSH is 'true'; a manual run always deploys.
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOY_ON_PUSH == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: dev
+    secrets: inherit

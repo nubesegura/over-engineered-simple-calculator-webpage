@@ -1,0 +1,29 @@
+name: Deploy PROD
+
+# Gitflow: every push to main deploys prod (only when the repository variable DEPLOY_ON_PUSH is 'true'; a manual run always deploys) with the tool named by the IAC_TOOL variable of the
+# prod GitHub environment (default cloudformation; the owner guard stops an environment owned by
+# the other tool). The "prod" GitHub environment should have
+# required reviewers so the apply waits for a manual approval (recommended; none is configured today:
+# owner exception, single-user organization).
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    # A push deploys only when the repository variable DEPLOY_ON_PUSH is 'true'; a manual run always deploys.
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOY_ON_PUSH == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: prod
+    secrets: inherit
