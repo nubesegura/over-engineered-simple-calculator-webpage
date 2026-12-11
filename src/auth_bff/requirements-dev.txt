@@ -21,7 +21,7 @@ pluggy==1.6.0
 pygments==2.21.0
 pytest==9.1.1
 pytest-cov==7.1.0
-python-dateutil==2.9.0.post0
+python-dateutil==4.0.0
 rich==15.0.0
 ruff==0.16.9
 s3transfer==0.19.2
