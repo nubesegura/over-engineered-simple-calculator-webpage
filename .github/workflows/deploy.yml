@@ -24,6 +24,16 @@ on:
         required: false
         type: string
         default: deploy
+    secrets:
+      ROLE_ARN:
+        description: AWS role assumed through OIDC
+        required: true
+      AWS_ACCOUNT_ID:
+        description: Expected AWS account ID
+        required: true
+      SUPPORT_EMAIL:
+        description: Support email for the stack notifications; when empty the related parameter is not set
+        required: false
 
 permissions:
   id-token: write # Required for requesting the JWT for AWS OIDC

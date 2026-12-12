@@ -38,4 +38,9 @@ jobs:
     with:
       environment: dev
       mode: ${{ inputs.mode || 'deploy' }}
-    secrets: inherit
+    # Explicit secrets (no `secrets: inherit`): the called job sets `environment:`, so GitHub resolves these
+    # names from that environment's secrets; the repository secrets (scan tokens) never reach it.
+    secrets:
+      ROLE_ARN: ${{ secrets.ROLE_ARN }}
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+      SUPPORT_EMAIL: ${{ secrets.SUPPORT_EMAIL }}
