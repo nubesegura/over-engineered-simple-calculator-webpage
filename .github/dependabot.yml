@@ -1,6 +1,5 @@
 version: 2
 multi-ecosystem-groups:
-  # Version updates target develop; security updates always use the default branch (Dependabot ignores target-branch for them).
   weekly:
     target-branch: develop
     schedule:
@@ -14,7 +13,8 @@ multi-ecosystem-groups:
 updates:
   # Flutter/Dart packages of the web app.
   - package-ecosystem: pub
-    directory: /src/calculator_app
+    directories:
+      - /src/calculator_app
     patterns:
       - '*'
     multi-ecosystem-group: weekly
@@ -25,32 +25,13 @@ updates:
           - '*'
 
   # Python development dependencies of the auth BFF (pinned in requirements-dev.txt).
-  - package-ecosystem: pip
-    directory: /src/auth_bff
-    patterns:
-      - '*'
-    multi-ecosystem-group: weekly
-    groups:
-      security:
-        applies-to: security-updates
-        patterns:
-          - '*'
-
   # Test and lint tooling of the deploy scripts and diagram builders (scripts/requirements-dev.txt).
-  - package-ecosystem: pip
-    directory: /scripts
-    patterns:
-      - '*'
-    multi-ecosystem-group: weekly
-    groups:
-      security:
-        applies-to: security-updates
-        patterns:
-          - '*'
-
   # Browser driver of the recorded end-to-end run (scripts/e2e/requirements-e2e.txt).
   - package-ecosystem: pip
-    directory: /scripts/e2e
+    directories:
+      - /src/auth_bff
+      - /scripts
+      - /scripts/e2e
     patterns:
       - '*'
     multi-ecosystem-group: weekly
