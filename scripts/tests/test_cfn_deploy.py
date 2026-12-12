@@ -1541,6 +1541,104 @@ def test_nested_policy_check_denied_set_reports_the_denial_not_a_failed_restore(
     assert auth not in world.east2.policies
 
 
+def record_policy_bodies(world: World) -> dict[str, list[dict[str, Any]]]:
+    bodies: dict[str, list[dict[str, Any]]] = {}
+    original = world.east2.set_stack_policy
+
+    def set_policy(StackName: str, StackPolicyBody: str) -> dict[str, Any]:
+        bodies.setdefault(StackName, []).append(json.loads(StackPolicyBody))
+        return original(StackName, StackPolicyBody)
+
+    world.east2.set_stack_policy = set_policy  # type: ignore[method-assign]
+    return bodies
+
+
+def test_nested_policy_check_uses_the_dev_logical_ids_of_the_stateful_resources(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.deploy_root_now()
+    bodies = record_policy_bodies(world)
+    world.deployer().check_nested_policy()
+    auth = world.nested_physical("AuthStack")
+    denied = bodies[auth][0]["Statement"][1]["Resource"]
+    assert "LogicalResourceId/UserPoolNonProd" in denied
+    assert "LogicalResourceId/UserPoolProd" not in denied
+    assert "LogicalResourceId/AppClient" in denied
+    frontend = world.nested_physical("FrontendStack")
+    assert bodies[frontend][0]["Statement"][1]["Resource"] == [
+        "LogicalResourceId/Distribution",
+        "LogicalResourceId/WebBucket",
+    ]
+    assert capsys.readouterr().out.count("set and read back") == 2
+
+
+def test_nested_policy_check_names_the_ids_missing_from_the_nested_stack_before_setting(
+    world: World,
+) -> None:
+    world.deploy_root_now()
+    world.east2.nested_resources["AuthStack"] = ["UserPoolNonProd", "AppClient"]
+    with pytest.raises(cfn_deploy.DeployError, match="AuthStack") as exc:
+        world.deployer().check_nested_policy()
+    assert "PublicAppClient" in str(exc.value) and "AppClientSecret" in str(exc.value)
+    assert "restored" not in str(exc.value)
+    assert [e for e in world.log if e[0] == "set_stack_policy"] == []
+
+
+def test_nested_policy_error_message_is_included_and_masked(world: World) -> None:
+    world.deploy_root_now()
+    auth = world.nested_physical("AuthStack")
+    world.east2.policy_errors = {
+        auth: client_error("ValidationError", "Invalid policy for 123456789012 " + "x" * 400, "S")
+    }
+    with pytest.raises(cfn_deploy.DeployError, match="AuthStack") as exc:
+        world.deployer().check_nested_policy()
+    text = str(exc.value)
+    assert "ValidationError" in text and "Invalid policy" in text
+    assert "123456789012" not in text and len(text) < 400
+
+
+def test_nested_policy_check_reads_every_page_of_the_nested_stack_resources(
+    world: World,
+) -> None:
+    world.deploy_root_now()
+    world.east2.nested_page_size = 1
+    world.deployer().check_nested_policy()
+    assert [e for e in world.log if e[0] == "set_stack_policy"].count(
+        ("set_stack_policy", world.nested_physical("AuthStack"))
+    ) == 2
+
+
+def test_nested_policy_check_accepts_a_single_string_resource(world: World) -> None:
+    world.deploy_root_now()
+    bodies = record_policy_bodies(world)
+    deployer = world.deployer()
+    original = deployer.files
+
+    def files(path: Path) -> str:
+        text = original(path)
+        if path.name != "stack-policy-frontend-prod.json":
+            return text
+        policy = json.loads(text)
+        policy["Statement"][1]["Resource"] = "LogicalResourceId/Distribution"
+        return json.dumps(policy)
+
+    deployer.files = files
+    deployer.check_nested_policy()
+    frontend = world.nested_physical("FrontendStack")
+    assert bodies[frontend][0]["Statement"][1]["Resource"] == ["LogicalResourceId/Distribution"]
+
+
+def test_nested_policy_error_message_cannot_start_a_workflow_command(world: World) -> None:
+    world.deploy_root_now()
+    auth = world.nested_physical("AuthStack")
+    world.east2.policy_errors = {
+        auth: client_error("ValidationError", "bad policy\n::warning::injected", "S")
+    }
+    with pytest.raises(cfn_deploy.DeployError) as exc:
+        world.deployer().check_nested_policy()
+    assert "\n" not in str(exc.value) and "bad policy ::warning::injected" in str(exc.value)
+
+
 def test_nested_policy_check_is_dev_only_and_needs_a_deployed_root() -> None:
     prod = World("prod")
     prod.deploy_root_now()
