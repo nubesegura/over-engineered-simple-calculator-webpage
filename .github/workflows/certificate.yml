@@ -5,7 +5,7 @@ name: Certificate (reusable)
 # issued. A first run ends red on purpose: the DNS repository must apply the record, then the
 # workflow is run again. IAC_TOOL must be "cloudformation" (default: scripts/cert_stack.py); "terraform" fails in the
 # first step, before any credential or AWS call (spec 010: CloudFormation only). The GitHub environment of the same name provides the
-# secrets and variables, so no secret is passed by the callers. Called by certificate-dev.yml and
+# secrets and variables; the callers pass the secrets with `secrets: inherit`. Called by certificate-dev.yml and
 # certificate-prod.yml.
 #
 # Temporary owner switch: when the repository variable RUN_CI_ON_GITHUB is `false` the job is skipped.

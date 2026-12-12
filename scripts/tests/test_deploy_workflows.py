@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -130,3 +131,12 @@ def test_only_deploy_dev_has_the_mode_input() -> None:
     assert "inputs:" not in prod and "mode:" not in prod
     reusable = read("deploy.yml")
     assert "mode:" in reusable and "default: deploy" in reusable
+
+
+def test_callers_of_reusable_workflows_that_read_secrets_pass_them() -> None:
+    """Environment secrets reach a reusable workflow only when the caller passes them."""
+    for caller in sorted(WORKFLOWS.glob("*.yml")):
+        text = caller.read_text(encoding="utf-8")
+        for callee in re.findall(r"uses: \./\.github/workflows/([\w.-]+)", text):
+            if "secrets." in read(callee):
+                assert "secrets: inherit" in text, f"{caller.name} -> {callee}"

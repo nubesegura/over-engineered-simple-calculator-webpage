@@ -20,3 +20,5 @@ jobs:
     uses: ./.github/workflows/certificate.yml
     with:
       environment: prod
+    # Environment secrets reach a reusable workflow only when the caller passes them.
+    secrets: inherit
