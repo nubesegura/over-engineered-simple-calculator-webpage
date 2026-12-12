@@ -74,6 +74,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,11 @@ NESTED_POLICY_FILES = {
     "AuthStack": "stack-policy-auth-prod.json",
     "FrontendStack": "stack-policy-frontend-prod.json",
 }
+# Dev rehearsal only: prod policy ids that a dev nested stack has under another name
+# (templates/auth.yaml: UserPoolProd only in prod, UserPoolNonProd elsewhere).
+DEV_LOGICAL_IDS = {"UserPoolProd": "UserPoolNonProd"}
+POLICY_ID_PREFIX = "LogicalResourceId/"
+ERROR_TEXT_LIMIT = 160
 ALLOW_ALL_POLICY: dict[str, Any] = {
     "Statement": [{"Effect": "Allow", "Action": "Update:*", "Principal": "*", "Resource": "*"}]
 }
@@ -712,20 +718,31 @@ class Deployer:
         if kept != policy:
             raise DeployError("the stack policy read back differs from the one set")
 
-    def try_nested_policy(self, client: Any, logical: str, stack: str, name: str) -> str | None:
+    def try_nested_policy(
+        self,
+        client: Any,
+        logical: str,
+        stack: str,
+        name: str,
+        adapt: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> str | None:
         """Set a prod policy on a nested stack and read it back.
 
         Returns None when it is in place, the reason when it is the definite refusal or the
         policy reads back empty (AD-P1); every other error fails with a DeployError.
         """
         try:
-            self.apply_policy(client, stack, load_stack_policy(name, self.files))
+            policy = load_stack_policy(name, self.files)
+            self.apply_policy(client, stack, adapt(policy) if adapt else policy)
         except PolicyNotKeptError as exc:
             return str(exc)
         except ClientError as exc:
             if is_nested_policy_refusal(exc):
                 return error_label(exc)
-            raise DeployError(f"{logical}: nested stack policy failed: {error_label(exc)}") from exc
+            detail = self.redact(" ".join(error_message(exc).split()))[:ERROR_TEXT_LIMIT]
+            raise DeployError(
+                f"{logical}: nested stack policy failed: {error_label(exc)}: {detail}"
+            ) from exc
         except (BotoCoreError, DeployError) as exc:
             raise DeployError(f"{logical}: nested stack policy failed: {reason_of(exc)}") from exc
         return None
@@ -758,6 +775,46 @@ class Deployer:
                     "protection of its resources"
                 )
 
+    def dev_policy(
+        self, client: Any, logical: str, stack: str, policy: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The prod policy with the dev logical ids; every protected id must exist in the stack."""
+        adapted = json.loads(json.dumps(policy))
+        resources = adapted["Statement"][1]["Resource"]
+        if isinstance(resources, str):
+            resources = [resources]
+        adapted["Statement"][1]["Resource"] = [
+            POLICY_ID_PREFIX + DEV_LOGICAL_IDS.get(i, i)
+            for i in (r.removeprefix(POLICY_ID_PREFIX) for r in resources)
+        ]
+        try:
+            items: list[dict[str, Any]] = []
+            token = ""
+            while True:
+                page = client.list_stack_resources(
+                    StackName=stack, **({"NextToken": token} if token else {})
+                )
+                items.extend(page["StackResourceSummaries"])
+                token = page.get("NextToken", "")
+                if not token:
+                    break
+        except (ClientError, BotoCoreError, KeyError) as exc:
+            raise DeployError(
+                f"cannot list the resources of {logical}: {error_label(exc)}"
+            ) from exc
+        existing = {str(item["LogicalResourceId"]) for item in items}
+        missing = [
+            r.removeprefix(POLICY_ID_PREFIX)
+            for r in adapted["Statement"][1]["Resource"]
+            if r.removeprefix(POLICY_ID_PREFIX) not in existing
+        ]
+        if missing:
+            raise DeployError(
+                f"the policy of {logical} protects ids that the stack does not have: "
+                f"{', '.join(missing)}"
+            )
+        return dict(adapted)
+
     def check_nested_policy(self) -> None:
         """Dev rehearsal: the prod nested policies on the dev nested stacks, read back, then an
         allow-all policy again. The restore runs only when the set call succeeded: a refused or
@@ -774,7 +831,13 @@ class Deployer:
                 raise DeployError(f"the root stack has no nested stack {logical}")
             self.policy_was_set = False
             try:
-                reason = self.try_nested_policy(client, logical, nested[logical], name)
+                reason = self.try_nested_policy(
+                    client,
+                    logical,
+                    nested[logical],
+                    name,
+                    partial(self.dev_policy, client, logical, nested[logical]),
+                )
                 if reason is None:
                     print(f"{logical}: the prod nested stack policy was set and read back")
                 else:

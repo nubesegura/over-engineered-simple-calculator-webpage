@@ -434,6 +434,13 @@ class FakeRootCfn(FakeCfn):
         self.refuse_first: set[str] = set()
         self.ignore_first: set[str] = set()
         self.nested_sets: dict[str, str] = {}
+        self.nested_page_size = 0  # 0: one page; otherwise this many resources per page
+        # Logical ids of the resources of each nested stack as the dev stacks have them.
+        self.nested_resources: dict[str, list[str]] = {
+            "AuthStack": ["UserPoolNonProd", "AppClient", "PublicAppClient", "AppClientSecret"],
+            "AuthBffStack": ["BffFunction"],
+            "FrontendStack": ["Distribution", "WebBucket", "WebBucketPolicy"],
+        }
         self.nested_pending: dict[str, int] = {}
         self.nested_reason: dict[str, str] = {}
         self.unlisted: set[str] = set()
@@ -447,6 +454,20 @@ class FakeRootCfn(FakeCfn):
     @staticmethod
     def nested_stack_id(root: str, logical: str) -> str:
         return f"arn:aws:cloudformation:us-east-2:000000000000:stack/{root}-{logical}-X1/uuid"
+
+    def list_stack_resources(self, StackName: str, NextToken: str = "") -> dict[str, Any]:
+        if StackName in self.stacks:
+            return super().list_stack_resources(StackName)
+        for logical, ids in self.nested_resources.items():
+            if f"-{logical}-X1/" in StackName:
+                items = [resource(i, "AWS::Test::Resource", f"phys-{i}") for i in ids]
+                size = self.nested_page_size or len(items) or 1
+                start = int(NextToken or 0)
+                page: dict[str, Any] = {"StackResourceSummaries": items[start : start + size]}
+                if start + size < len(items):
+                    page["NextToken"] = str(start + size)
+                return page
+        raise client_error("ValidationError", "Stack does not exist", "ListStackResources")
 
     def create_change_set(self, **kwargs: Any) -> dict[str, str]:
         name = kwargs["StackName"]
