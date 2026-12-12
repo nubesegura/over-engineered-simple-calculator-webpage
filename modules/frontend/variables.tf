@@ -23,13 +23,13 @@ variable "domain_name" {
   description = "Public domain name of the web page (CloudFront alias), e.g. over-engineered-simple-calculator.nube-segura.com"
 }
 
-variable "zone_id" {
+variable "certificate_arn" {
   type        = string
-  description = "Route 53 hosted zone that contains domain_name; it must live in the same account as the environment"
+  description = "ARN of the issued CloudFront certificate (us-east-1), output certificate_arn of the cert unit; the cert unit exposes it only after the DNS validation completes"
 
   validation {
-    condition     = length(var.zone_id) > 0
-    error_message = "zone_id is required (GitHub environment variable ROUTE53_ZONE_ID, or secrets.yml when running by hand)."
+    condition     = can(regex("^arn:aws:acm:us-east-1:[0-9]{12}:certificate/[0-9a-f-]{36}$", var.certificate_arn))
+    error_message = "certificate_arn must be the ARN of an ACM certificate in us-east-1 (output certificate_arn of the cert unit)."
   }
 }
 
@@ -54,22 +54,6 @@ variable "noncurrent_version_retention_days" {
   type        = number
   default     = 30
   description = "Days an overwritten (noncurrent) object version is kept before it expires"
-}
-
-variable "alert_email" {
-  type        = string
-  description = "Email subscribed to the certificate expiry alerts (confirm the SNS subscription from the inbox)"
-
-  validation {
-    condition     = can(regex("^[^@ ]+@[^@ ]+$", var.alert_email))
-    error_message = "alert_email must be an email address."
-  }
-}
-
-variable "certificate_expiry_alert_days" {
-  type        = list(number)
-  default     = [30, 7]
-  description = "Days before expiry at which an alarm fires (ACM-03)"
 }
 
 variable "bff_function_name" {

@@ -4,14 +4,10 @@ locals {
   env      = local.env_vars.locals.env
   region   = local.env_vars.locals.aws_region
 
-  # Account ID
-  account_id = get_aws_account_id()
-
   # Naming convention: <acronym>-<region>-<context>[-<descriptor>]-<env-type>.
   # `context` is the same in every environment and in every version of the project
   # (sls, ecs, eks), so it lives here and not in env.hcl.
-  context     = "oecalc"
-  region_code = replace(local.region, "-", "")
+  context = "oecalc"
 
   # Mandatory business tags (team standard). The CI checks that repo-name matches the
   # GitHub repository name.
@@ -60,24 +56,24 @@ provider "aws" {
 EOF
 }
 
+# State bucket: created and managed by the account add-ons, published in SSM at /addons/org/tfstate/bucket-name
+# (us-east-2). The caller exports its name as TF_STATE_BUCKET; there is no default, so an unset variable fails.
+# The bucket default (SSE-KMS) applies: no encrypt and no kms_key_id here. disable_init = true: Terragrunt never
+# creates or updates the bucket. The Region is us-east-2 for every unit, also for edge/cert (its provider is us-east-1).
 remote_state {
-  backend = "s3"
+  backend      = "s3"
+  disable_init = true
   generate = {
     path      = "backend.tf"
     if_exists = "overwrite_terragrunt"
   }
   config = {
-    # One state bucket per environment; the account ID keeps the global name unique.
-    bucket = "bckt-${local.region_code}-tf-state-${local.env}-${local.account_id}"
+    bucket = get_env("TF_STATE_BUCKET")
     # Forward slashes on every OS: on Windows path_relative_to_include() returns backslashes, which would point a local run
     # at a different state key than the CI.
     key          = "over-engineered-simple-calculator-webpage/${replace(path_relative_to_include(), "\\", "/")}/terraform.tfstate"
-    region       = local.region
-    encrypt      = true
+    region       = "us-east-2"
     use_lockfile = true # Use native S3 locking
-
-    # Terragrunt creates the bucket on first use: tag it like every other resource.
-    s3_bucket_tags = local.mandatory_tags
   }
 }
 
@@ -85,4 +81,7 @@ remote_state {
 inputs = {
   context  = local.context
   env_type = local.env
+
+  # Account baseline permissions boundary for the roles this repository creates (module auth-bff); the ARN is built in the module.
+  permissions_boundary_name = "iamp-useast2-baseline-boundary-org"
 }

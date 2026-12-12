@@ -2,8 +2,8 @@
 
 Every scene draws its own nodes (ids carry a scene prefix), but all scenes share these zones, so a
 node is always drawn inside the boundary it really lives in. A zone is shown only while one of its
-nodes is visible. CloudFront and Route 53 are global services; the stacks live in us-east-2 except
-the certificate stack (us-east-1).
+nodes is visible. CloudFront is a global service; the stacks live in us-east-2 except the
+certificate stack (us-east-1). DNS records belong to the DNS repository (other repositories zone).
 """
 
 from typing import Any
@@ -77,7 +77,7 @@ def OTH(y: int) -> dict[str, int]:  # noqa: N802
 
 
 def G(y: int) -> dict[str, int]:  # noqa: N802
-    """Global services: CloudFront and the Route 53 records."""
+    """Global services: CloudFront."""
     return _slot(416, y, 200)
 
 

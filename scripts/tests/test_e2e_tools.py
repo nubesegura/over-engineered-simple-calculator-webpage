@@ -70,9 +70,25 @@ def test_names_follow_the_templates() -> None:
     ]
 
 
-def test_site_url_reads_the_dev_parameters() -> None:
-    url = e2e_env.site_url("dev")
-    assert url.startswith("https://") and url.endswith("/") and ".dev." in url
+def _write_parameters(root: Path, content: str) -> None:
+    (root / "parameters").mkdir()
+    (root / "parameters" / "dev-us-east-2.json").write_text(content, encoding="utf-8")
+
+
+def test_site_url_reads_the_domain_name(tmp_path: Path) -> None:
+    _write_parameters(tmp_path, '{"Parameters": {"DomainName": "calc.dev.example.test"}}')
+    assert e2e_env.site_url("dev", tmp_path) == "https://calc.dev.example.test/"
+
+
+def test_site_url_fails_clearly_without_the_parameters_file(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="dev-us-east-2.json"):
+        e2e_env.site_url("dev", tmp_path)
+
+
+def test_site_url_fails_clearly_without_the_domain_name(tmp_path: Path) -> None:
+    _write_parameters(tmp_path, '{"Parameters": {}}')
+    with pytest.raises(SystemExit, match="DomainName"):
+        e2e_env.site_url("dev", tmp_path)
 
 
 # --- test user ------------------------------------------------------------------------------------

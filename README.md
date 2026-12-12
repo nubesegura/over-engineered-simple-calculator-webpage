@@ -50,7 +50,7 @@ Everything related to API routes lives in [`src/calculator_app/lib/constants.dar
 ```
 src/calculator_app/        Flutter app (lib/constants.dart, lib/api_address.dart, lib/main.dart, lib/auth/, tests)
 src/auth_bff/              BFF Lambda (Python): handler.py, src/auth_bff/, tests
-modules/frontend/          Terraform module: S3, CloudFront (OAC, /auth/* behavior), ACM, Route 53
+modules/frontend/          Terraform module: S3, CloudFront (OAC, /auth/* behavior), ACM
 modules/auth/              Terraform module: Cognito user pool, confidential and public app clients, client secret
 modules/auth-bff/          Terraform module: BFF Lambda, function URL, role, logs, SNS topic, alarms
 environments/
@@ -61,7 +61,7 @@ environments/
   <env>/edge/auth/         Thin Terragrunt unit
   <env>/edge/auth-bff/     Thin Terragrunt unit
 templates/                 CloudFormation/SAM templates (auth, cert, auth-bff, frontend), stacks.json, prod stack policy
-parameters/                dev.json and prod.json: values and mandatory tags for the CloudFormation path
+parameters/                `<env>-us-east-2.json`: values and mandatory tags for the CloudFormation path
 samconfig.toml             SAM build and package settings ([dev] and [prod])
 scripts/                   cfn_deploy.py, iac_owner_guard.py, iac_inventory.py, post_destroy_check.py, tests/
 scripts/e2e/               Recorded browser test of the deployed dev site (dev only), see its README
@@ -78,7 +78,7 @@ Per environment (each one deployed to its own AWS account, region `us-east-2`):
 - **Cognito user pool, confidential app client (BFF) and public app client (command-line tools)** (`modules/auth`), see [Users and the user pool](#users-and-the-user-pool).
 - **Secrets Manager secret** `sm-useast2-oecalc-auth-app-client-<env>` (AWS managed key, no rotation, TLS-only resource policy) with the app client secret; only the BFF role can read it.
 - **BFF Lambda** (`modules/auth-bff`): Python 3.14 on arm64, reachable only through CloudFront (function URL with IAM authorization and origin access control). Its role writes its own logs and reads one secret (`secretsmanager:GetSecretValue` on the app client secret); X-Ray is added in prod. See [Security notes](#security-notes) and `docs/architecture.md`.
-- **ACM certificate** (us-east-1, DNS validated in Route 53) and `A`/`AAAA` alias records.
+- **ACM certificate** (us-east-1, DNS validated). This repository creates no Route 53 record: it publishes a DNS contract (validation record and `A`/`AAAA` aliases) in SSM and a separate DNS repository applies the records, see [`docs/dns-contract.md`](docs/dns-contract.md).
 - **Certificate expiry alarms** (30 and 7 days) with an SNS email topic, both in us-east-1.
 - **BFF alarms** (Lambda `Errors` and `Throttles`) with their own SNS email topic in us-east-2, see [Alerts](#alerts).
 - **API hostname:** not part of this repository since 2026-10-07 (certificate, weighted records and their alarms), see [Shared API hostname](#shared-api-hostname).
@@ -177,19 +177,19 @@ This repository forgot those resources with Terraform `removed` blocks (`destroy
 
 What stays here for the API: the page calculates the read-only Service URL (`https://api.<host of the page>/api/v1`) and sends the ID token to it; Cognito and the BFF issue the token. Changing weights never rebuilds or redeploys the page.
 
-### Two ways to deploy: CloudFormation/SAM and Terraform
+### Deploy tool: CloudFormation/SAM (Terraform validated offline)
 
-The same infrastructure can be deployed with **CloudFormation/SAM** (`templates/`, `parameters/`, `scripts/cfn_deploy.py`) or with **Terraform** (Terragrunt units under `environments/`). Both build the same resources with the same names and tags; the Terraform code is the specification of the parity. Decision: [ADR 0008](docs/adr/0008-dual-iac-terraform-and-cloudformation.md). Stacks and resources: [`docs/architecture.md`](docs/architecture.md) and [`templates/README.md`](templates/README.md).
+The infrastructure is deployed with **CloudFormation/SAM** (`templates/`, `parameters/`, `scripts/cfn_deploy.py`). The **Terraform** code (Terragrunt units under `environments/`) describes the same resources and is only validated offline in CI; since spec 010 the workflows no longer deploy with it and its deploy paths are deferred to a future spec. Decision: [ADR 0008](docs/adr/0008-dual-iac-terraform-and-cloudformation.md). Stacks and resources: [`docs/architecture.md`](docs/architecture.md) and [`templates/README.md`](templates/README.md).
 
-- **`IAC_TOOL` switch.** The GitHub environment variable `IAC_TOOL` of each environment selects the tool: `cloudformation` (the default when the variable is unset or empty) or `terraform`. Any other value fails the deploy before anything runs.
+- **`IAC_TOOL` switch.** The GitHub environment variable `IAC_TOOL` of each environment must be `cloudformation` (the default when the variable is unset or empty). `terraform` and any other value fail the deploy in its first step, before any credential or AWS call.
 - **Owner guard.** One tool owns an environment at a time. `scripts/iac_owner_guard.py` runs first in the Deploy and Destroy workflows, reads what exists (CloudFormation stacks of `templates/stacks.json` in both regions, and the Terraform state objects, counted in memory) and stops when the environment belongs to the other tool, to both, or when the owner cannot be read (it fails closed). Exit codes: 0 free or owned by the selected tool, 2 owned by the other tool, 3 both, 4 not determined.
 - **Change-set guard.** `cfn_deploy.py` creates a change set per stack and executes it only if it contains additions and modifications that are not replacements; a replacement, removal, import or unknown change is refused and the change set is deleted. Stacks in a failed or in-progress state are refused; only dev can recover a `ROLLBACK_COMPLETE` stack (`--recover-rollback`, passed by the workflow for dev only).
-- **Stacks.** Four stacks per environment, in order: `auth`, `cert` (us-east-1), `auth-bff` (SAM) and `frontend`. Values pass between stacks as parameters set by the script (no exports).
-- **Status (2026-10-25).** Dev is owned by CloudFormation: the four stacks were deployed on 2026-10-24 by the Deploy DEV workflow. **Prod stays owned by Terraform** and has no CloudFormation stack; moving it is deferred to backlog item B003 (artifacts bucket in the prod account, rehearsal, destroy with Terragrunt and recreate with CloudFormation, hand-off to the other repositories, each with its own authorization). Until then **set `IAC_TOOL` to `terraform` in the `prod` GitHub environment before any merge to `main`**; with the default value a prod deploy stops at the owner guard (exit 2), which is the designed behavior and changes nothing.
+- **Stacks (spec 010).** Two stacks per environment: the root stack `stk-useast2-oecalc-web-<env>` (us-east-2, SAM), which nests `auth`, `auth-bff` and `frontend`, and the certificate stack `stk-useast1-oecalc-web-cert-<env>` (us-east-1). The stacks of the old four-stack layout must not exist in the account; a front check stops the deploy if they do.
+- **Status (2026-10-25).** Dev is owned by CloudFormation: it was deployed on 2026-10-24 with the former four-stack layout; the layout above has not been deployed yet. **Prod stays owned by Terraform** and has no CloudFormation stack; moving it is deferred to backlog item B003 (artifacts bucket in the prod account, rehearsal, destroy with Terragrunt and recreate with CloudFormation, hand-off to the other repositories, each with its own authorization). Until then the workflows cannot deploy prod: if Terraform still owns it, the owner guard stops the job (exit 2, nothing changes), and `IAC_TOOL=terraform` is rejected.
 
 #### Deploy with CloudFormation (GitHub Actions)
 
-The workflows `deploy-dev.yml` (push to `develop`) and `deploy-prod.yml` (push to `main`) call `deploy.yml`. With `IAC_TOOL=cloudformation` it validates the configuration, logs in with OIDC, checks the account, runs the owner guard, packages the BFF with SAM and runs `cfn_deploy.py deploy --env <env>`, prints the Cognito hand-off, builds and publishes the page, and runs the page and BFF smoke tests. Prerequisite in each account: the shared artifacts bucket of the add-ons repository, whose name is read from the SSM parameter `/nube-segura/account-addons/sam-artifacts/bucket-name` (deployed in dev; **not** deployed in prod yet). In prod the deploy also needs `WAF_WEB_ACL_ARN`, and it sets termination protection and a stack policy that denies replacement or deletion of the user pool, app client, secret, distribution and web bucket.
+The workflows `deploy-dev.yml` (push to `develop`) and `deploy-prod.yml` (push to `main`) call `deploy.yml`. With `IAC_TOOL=cloudformation` it validates the configuration, logs in with OIDC, checks the account, runs the owner guard, packages the BFF with SAM and runs `cfn_deploy.py deploy --env <env>`, prints the Cognito hand-off, builds and publishes the page, and runs the page and BFF smoke tests. Prerequisite in each account: the shared artifacts bucket of the add-ons repository, whose name is read from the SSM parameter `/addons/org/sam-artifacts/bucket-name` (deployed in dev; **not** deployed in prod yet). In prod the deploy also needs `WAF_WEB_ACL_ARN`, and it sets termination protection and a stack policy that denies replacement or deletion of the user pool, app client, secret, distribution and web bucket.
 
 #### Run the scripts by hand
 
@@ -199,7 +199,7 @@ All commands run from the repository root with credentials for the environment's
 pip install -r scripts/requirements-dev.txt
 python scripts/iac_owner_guard.py detect --env dev                    # owner=terraform|cloudformation|none|both
 python scripts/cfn_deploy.py deploy --env dev --review-only           # create the change sets, show them, execute nothing
-python scripts/cfn_deploy.py deploy --env dev                         # needs SAM CLI, ROUTE53_ZONE_ID, SUPPORT_EMAIL
+python scripts/cfn_deploy.py deploy --env dev                         # needs SAM CLI and SUPPORT_EMAIL
 python scripts/cfn_deploy.py deploy --env dev --recover-rollback      # dev only: delete a stack left in ROLLBACK_COMPLETE first
 python scripts/cfn_deploy.py deploy --env dev --parameters-env prod --review-only   # rehearse prod values (see docs/technical.md)
 python scripts/cfn_deploy.py output --env dev --unit frontend --key <output name>
@@ -208,10 +208,9 @@ python scripts/cfn_deploy.py destroy --env dev --mode plan            # dev only
 
 A replacement (for example a change to the user pool or app client that forces a new resource) is never executed by the script; it needs a manual change set with the owner's separate authorization.
 
-### Run Terragrunt by hand (Terraform path, used by prod today)
+### Run Terragrunt by hand (Terraform path, not used by the workflows)
 
 ```bash
-export ROUTE53_ZONE_ID=<hosted zone id of the environment's account>   # or environments/<env>/secrets.yml
 export WAF_WEB_ACL_ARN=<existing web ACL ARN>                          # prod only
 cd environments/dev
 terragrunt run --all plan
@@ -237,7 +236,7 @@ aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths 
 
 ## Deployment order
 
-1. **This repository first**: deploy `dev` (push to `develop`) or `prod` (push to `main`; see the `IAC_TOOL` note above, prod is Terraform-owned until B003). The workflow creates the pool, the BFF and the distribution, publishes the page and prints the three Cognito values (two for the backends, one public client ID for the `websocket` repository).
+1. **This repository first**: deploy `dev` (push to `develop`) or `prod` (push to `main`; see the `IAC_TOOL` note above, prod cannot be deployed by the workflows until B003). The workflow creates the pool, the BFF and the distribution, publishes the page and prints the three Cognito values (two for the backends, one public client ID for the `websocket` repository).
 2. Confirm the SNS email subscriptions, and create the user(s) with a permanent password.
 3. **Then the variables**: create `COGNITO_USER_POOL_ID` and `COGNITO_APP_CLIENT_ID` in the matching GitHub environment of each backend repository, and `COGNITO_PUBLIC_APP_CLIENT_ID` in the `websocket` repository.
 4. **Then the backend** repositories, which validate tokens with that pool. Their record under `api.<web domain>` is created from the shared-resources repository (see [Shared API hostname](#shared-api-hostname)); this repository is not deployed again for it.
@@ -247,14 +246,14 @@ aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths 
 - `ci.yml` (pull requests to `develop` / `main`, reused by the deploys): Flutter job (`flutter analyze`, `flutter test`, `flutter build web --no-web-resources-cdn`), BFF job (installs the fully pinned `requirements-dev.txt`, `ruff check`, `ruff format --check`, `mypy`, `lint-imports`, `pytest` with at least 85% coverage), IaC job (`terraform fmt`, `terragrunt hcl fmt`, mandatory tags and remote state checks), a Terraform job (`terraform validate` of each module, without credentials), a `cloudformation-lint` job (`cfn-lint`, `sam validate --lint` and `checkov` over `templates/`, on every run whatever `IAC_TOOL` is) and a `scripts` job (`ruff`, `mypy` and `pytest` for `scripts/`, including the offline e2e tool tests).
 - `security-scan.yml` (pull requests and pushes, weekly): pip-audit, Snyk Open Source, gitleaks, template drift and Dependabot coverage checks.
 - Dependabot (weekly, minor and patch grouped) covers `pub`, `pip` (`/src/auth_bff`, `/scripts`, `/scripts/e2e`), GitHub Actions and Terraform.
-- `deploy-dev.yml` (push to `develop`) and `deploy-prod.yml` (push to `main`) run CI and then `deploy.yml`: configuration check, OIDC login, account check, owner guard, then either `terragrunt run --all plan/apply` (`IAC_TOOL=terraform`) or `cfn_deploy.py deploy` (`IAC_TOOL=cloudformation`, the default), the Cognito hand-off summary, Flutter build, `s3 sync`, CloudFront invalidation, a smoke test of the public URL and a smoke test of the BFF (`POST /auth/refresh` without a cookie must answer 401 with a JSON body).
+- `deploy-dev.yml` (push to `develop`) and `deploy-prod.yml` (push to `main`) run CI and then `deploy.yml`: configuration check, OIDC login, account check, owner guard, then `cfn_deploy.py deploy` (`IAC_TOOL=cloudformation`, the default and only accepted value), the Cognito hand-off summary, Flutter build, `s3 sync`, CloudFront invalidation, a smoke test of the public URL and a smoke test of the BFF (`POST /auth/refresh` without a cookie must answer 401 with a JSON body).
 
-Each GitHub environment (`dev`, `prod`) needs the secrets `ROLE_ARN`, `AWS_ACCOUNT_ID` and `SUPPORT_EMAIL` (alert address) and the variables `AWS_REGION` and `ROUTE53_ZONE_ID`. The `prod` environment also needs the variable `WAF_WEB_ACL_ARN`, and should require reviewers so the apply waits for a manual approval.
+Each GitHub environment (`dev`, `prod`) needs the secrets `ROLE_ARN`, `AWS_ACCOUNT_ID` and `SUPPORT_EMAIL` (alert address) and the variable `AWS_REGION`. No hosted zone variable is needed: the Route 53 records are applied by the DNS repository from the published contract. The `prod` environment also needs the variable `WAF_WEB_ACL_ARN`, and should require reviewers so the apply waits for a manual approval.
 
 ## Gitflow and first deployment
 
 - A push to `develop` runs CI and then deploys **dev** (GitHub environment `dev`).
-- A push to `main` runs CI and then deploys **prod** (GitHub environment `prod`) after the **manual approval** of the `prod` environment (configure required reviewers on it). Prod is Terraform-owned until B003: set `IAC_TOOL=terraform` in the `prod` environment first, or the owner guard stops the deploy.
+- A push to `main` runs CI and then deploys **prod** (GitHub environment `prod`) after the **manual approval** of the `prod` environment (configure required reviewers on it). Prod is Terraform-owned until B003, so the owner guard stops the deploy (exit 2, nothing changes); `IAC_TOOL=terraform` is rejected.
 - A deploy from any other branch is refused.
 
 Each GitHub environment needs:
@@ -265,8 +264,7 @@ Each GitHub environment needs:
 | Secret | `AWS_ACCOUNT_ID` | The deploy checks that the credentials point to this account |
 | Secret | `SUPPORT_EMAIL` | Address of the alert subscriptions |
 | Variable | `AWS_REGION` | Must match `aws_region` in `env.hcl` (`us-east-2`) |
-| Variable | `ROUTE53_ZONE_ID` | Hosted zone of that account |
-| Variable | `IAC_TOOL` | `cloudformation` (default when unset) or `terraform`. **Set `terraform` in `prod` before any merge to `main`** |
+| Variable | `IAC_TOOL` | Optional: `cloudformation` (the default when unset). `terraform` is rejected |
 | Variable | `AI_API_BASE_URL` | Optional: https address of the AI Assistant API, passed as `--dart-define=AI_API_BASE_URL=<value>` only when set. Empty = the AI Assistant tab shows "not available" and no request is sent. Must start with `https://`; in prod it must not contain `.dev.` |
 | Variable | `API_BASE_URL` | Optional: build-time override of the Service URL label (empty = calculated address) |
 | Variable | `WAF_WEB_ACL_ARN` | **prod only**: existing CloudFront-scope web ACL in us-east-1 |
@@ -276,7 +274,7 @@ The OIDC deployment role needs permissions for the services below (a checklist; 
 - [ ] Cognito (user pool and app client)
 - [ ] Secrets Manager (the app client secret)
 - [ ] CloudFormation (stacks, change sets, stack policy and termination protection) and the SAM transform, both regions
-- [ ] S3 (objects under the prefix `over-engineered-simple-calculator-webpage/<env>` of the shared artifacts bucket) and SSM read of `/nube-segura/account-addons/sam-artifacts/bucket-name`
+- [ ] S3 (objects under the prefix `over-engineered-simple-calculator-webpage/<env>` of the shared artifacts bucket) and SSM read of `/addons/org/sam-artifacts/bucket-name`
 - [ ] SNS (topic, policy and email subscription)
 - [ ] Lambda (function, function URL and resource policy)
 - [ ] IAM (the BFF execution role and its policy)
@@ -284,7 +282,7 @@ The OIDC deployment role needs permissions for the services below (a checklist; 
 - [ ] CloudFront (distribution, origin access controls, response headers policy)
 - [ ] S3 (the web bucket; the Terraform state only while Terraform owns the environment)
 - [ ] ACM (the certificate in us-east-1)
-- [ ] Route 53 (records in the environment's zone)
+- [ ] SSM Parameter Store (publication of the DNS contract under `/oecalc/<env>/dns-contract/webpage/`)
 
 After the first deployment of an environment follow [Deployment order](#deployment-order): confirm the SNS subscriptions, create the users and hand the Cognito values over (two to the backends, the public client ID to the `websocket` repository).
 

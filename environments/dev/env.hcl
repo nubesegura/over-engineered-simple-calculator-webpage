@@ -11,10 +11,7 @@ locals {
   local_secrets = try(yamldecode(file("${dirname(find_in_parent_folders("env.hcl"))}/secrets.yml")), {})
 
   # --- Web page ---
-  # The hosted zone (dev.nube-segura.com, GitHub environment variable ROUTE53_ZONE_ID)
-  # must live in this environment's account and be delegated from the parent zone.
   web_domain_name = "over-engineered-simple-calculator.dev.nube-segura.com"
-  route53_zone_id = get_env("ROUTE53_ZONE_ID", try(local.local_secrets.ROUTE53_ZONE_ID, ""))
 
   # No web ACL in dev (cost); an existing one is associated only when its ARN is given.
   web_acl_arn = ""

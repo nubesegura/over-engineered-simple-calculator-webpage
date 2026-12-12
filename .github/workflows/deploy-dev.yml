@@ -1,12 +1,22 @@
 name: Deploy DEV
 
-# Gitflow: every push to develop deploys dev (only when the repository variable DEPLOY_ON_PUSH is 'true'; a manual run always deploys) with the tool named by the IAC_TOOL variable of the
-# dev GitHub environment (default cloudformation; see deploy.yml).
+# Gitflow: every push to develop deploys dev (only when the repository variable DEPLOY_ON_PUSH is 'true'; otherwise a push runs no job, not even CI; a manual run always runs CI and then deploys) with CloudFormation (IAC_TOOL of the
+# dev GitHub environment must be cloudformation or unset; see deploy.yml). A manual run can also choose the mode
+# review-only or evidence (change set and guard only, nothing executed).
 on:
   push:
     branches:
       - develop
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "deploy (default), review-only (change set and guard, nothing executed) or evidence (review-only plus the OD10-1 evidence)"
+        type: choice
+        options:
+          - deploy
+          - review-only
+          - evidence
+        default: deploy
 
 permissions:
   id-token: write
@@ -14,6 +24,8 @@ permissions:
 
 jobs:
   ci:
+    # Same condition as the deploy job: a push without DEPLOY_ON_PUSH runs no job at all.
+    if: github.event_name == 'workflow_dispatch' || vars.DEPLOY_ON_PUSH == 'true'
     uses: ./.github/workflows/ci.yml
 
   deploy:
@@ -23,4 +35,5 @@ jobs:
     uses: ./.github/workflows/deploy.yml
     with:
       environment: dev
+      mode: ${{ inputs.mode || 'deploy' }}
     secrets: inherit

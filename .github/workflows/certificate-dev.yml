@@ -1,0 +1,22 @@
+name: Certificate DEV
+
+# Manual only, from develop. Requests the dev CloudFront certificate and publishes its validation
+# record (see certificate.yml). Run it, apply the DNS repository, run it again until it is green,
+# then run Deploy DEV.
+#
+# Temporary owner switch: when the repository variable RUN_CI_ON_GITHUB is `false` the job is skipped.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  certificate:
+    if: vars.RUN_CI_ON_GITHUB != 'false'
+    permissions:
+      id-token: write # Requested by the reusable job for AWS OIDC
+      contents: read
+    uses: ./.github/workflows/certificate.yml
+    with:
+      environment: dev

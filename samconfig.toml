@@ -1,13 +1,16 @@
 # SAM CLI configuration of the IAC_TOOL=cloudformation path. One section per environment, same keys.
-# Only templates/auth-bff.yaml is a SAM template; the other stacks are plain CloudFormation. The pipeline
-# calls `sam build` and `sam package` through scripts/cfn_deploy.py; parameters and tags come from
-# parameters/<env>.json and the stack outputs (templates/stacks.json gives the order), never from here,
-# and every stack is deployed with a change set guarded against deletions and replacements.
+# `sam build` runs on the root template templates/root.yaml and builds the BFF function of the nested
+# templates/auth-bff.yaml (the only SAM template; the other templates are plain CloudFormation). The
+# pipeline calls `sam build` and `sam package` through scripts/cfn_deploy.py; parameters and tags come from
+# parameters/<env>-us-east-2.json (templates/stacks.json names the stacks), never from here. There is no
+# deploy section: deploys never use `sam deploy`; the root stack goes through a change set guarded against
+# deletions and replacements. The us-east-1 certificate stack (templates/cert.yaml) is never built or packaged.
 #
-# Artifacts bucket: the shared add-on bucket of nube-segura-account-addons, one per account and Region.
-# Its name contains the account ID, so it is NOT written here: the deploy script reads it at deploy time
-# from the SSM parameter /nube-segura/account-addons/artifacts/bucket-name (us-east-2) and passes
-# `--s3-bucket <name>` to `sam package`. A missing parameter or bucket stops the deploy (fail closed).
+# Artifacts bucket: the account add-on bucket of nube-segura-account-addons (SAM artifacts), one per account
+# and Region. Its name contains the account ID, so it is NOT written here and never built from a pattern: the
+# deploy script reads it at run time from the SSM parameter /addons/org/sam-artifacts/bucket-name (us-east-2),
+# checks its owner, Region and tags, and passes `--s3-bucket <name>` to `sam package`. A missing parameter
+# or bucket stops the deploy (fail closed).
 # resolve_s3 is never used (no SAM managed stack or bucket).
 #
 # build_in_source: the Makefile build (src/auth_bff/Makefile) runs in the source folder and writes only to
@@ -18,7 +21,7 @@ version = 0.1
 region = "us-east-2"
 
 [dev.build.parameters]
-template_file = "templates/auth-bff.yaml"
+template_file = "templates/root.yaml"
 cached = false
 parallel = false
 build_in_source = true
@@ -30,18 +33,11 @@ lint = true
 [dev.package.parameters]
 s3_prefix = "over-engineered-simple-calculator-webpage/dev"
 
-[dev.deploy.parameters]
-stack_name = "stk-useast2-oecalc-auth-bff-dev"
-s3_prefix = "over-engineered-simple-calculator-webpage/dev"
-capabilities = "CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND"
-confirm_changeset = true
-fail_on_empty_changeset = false
-
 [prod.global.parameters]
 region = "us-east-2"
 
 [prod.build.parameters]
-template_file = "templates/auth-bff.yaml"
+template_file = "templates/root.yaml"
 cached = false
 parallel = false
 build_in_source = true
@@ -53,9 +49,3 @@ lint = true
 [prod.package.parameters]
 s3_prefix = "over-engineered-simple-calculator-webpage/prod"
 
-[prod.deploy.parameters]
-stack_name = "stk-useast2-oecalc-auth-bff-prod"
-s3_prefix = "over-engineered-simple-calculator-webpage/prod"
-capabilities = "CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND"
-confirm_changeset = true
-fail_on_empty_changeset = false

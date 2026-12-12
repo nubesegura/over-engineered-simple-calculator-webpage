@@ -105,12 +105,12 @@ node(
 )
 node(
     "l_r53",
-    G(120),
+    OTH(120),
     "edge",
     "route-53",
-    "Route 53 records",
-    "A and AAAA alias",
-    "Records WebRecordA and WebRecordAAAA (frontend stack): alias of the environment domain to the distribution, IPv4 and IPv6. They are written into a hosted zone that already exists in the account (GitHub variable ROUTE53_ZONE_ID); the zone itself is not created here.",
+    "Public DNS",
+    "DNS repository",
+    "A and AAAA alias records of the environment domain to the distribution, IPv4 and IPv6. The DNS repository applies the records of the environment domain from the DNS contract this repository publishes in SSM (us-east-2, /oecalc/<env>/dns-contract/webpage). This repository writes no DNS record and holds no hosted zone.",
 )
 node("l_cf", G(300), "edge", "cloudfront", "CloudFront", "distribution", CF)
 node(
@@ -129,7 +129,7 @@ node(
     "certificate-manager",
     "ACM certificate",
     "RSA 2048, DNS",
-    "Certificate of the environment domain (cert stack, us-east-1, because CloudFront only accepts certificates from there). Validated by DNS in the existing zone; renews by itself while the validation record stays.",
+    "Certificate of the environment domain (cert stack, us-east-1, because CloudFront only accepts certificates from there). Validated by DNS through a record the DNS repository applies from the contract; renews by itself while that record stays.",
 )
 edge("l_br_r53", "l_browser", "l_r53", "call", "DNS", fromSide="t", toSide="l", labelAt=0.8)
 edge(
@@ -162,11 +162,11 @@ edge(
 edge("l_cf_s3", "l_cf", "l_s3", "call", "OAC", fromSide="r", toSide="l")
 scene(
     "1. Page load",
-    "How the page reaches the browser: DNS, CloudFront and the private bucket. Everything here is built by this repository except the shared web ACL.",
+    "How the page reaches the browser: DNS, CloudFront and the private bucket. Everything here is built by this repository except the DNS records (DNS repository) and the shared web ACL.",
     [
         step(
             "The browser looks up the name",
-            "The A and AAAA alias records of the environment domain point at the distribution. This repository adds the two records; the hosted zone already exists in the account.",
+            "The A and AAAA alias records of the environment domain point at the distribution. The deployment publishes them as the alias kind of the DNS contract; the DNS repository applies them.",
             flow=["l_br_r53", "~l_br_r53"],
         ),
         step(
@@ -299,7 +299,7 @@ node(
     "route-53",
     "API hostname",
     "weighted records",
-    "api.<page host>: hostname, certificate and weighted Route 53 records owned by the shared-resources repository. The weights decide which backend answers; changing them never rebuilds the page.",
+    "api.<page host>: hostname, certificate and weighted records of the shared-resources repository (its own DNS contract, applied by the DNS repository). The weights decide which backend answers; changing them never rebuilds the page.",
 )
 node(
     "a_rest",
@@ -725,13 +725,31 @@ node(
     "Command-line tool and end-to-end tests of the websocket repository. They sign in at Cognito directly with the public client (no secret), without CloudFront, the BFF or the web ACL. No official icon for a command-line tool: generic application icon.",
 )
 node(
+    "o_gh",
+    OUT(300),
+    "ops",
+    "git-repository-light",
+    "GitHub",
+    "certificate run",
+    "Certificate DEV (develop) and Certificate PROD (main), manual only, call certificate.yml: scripts/cert_stack.py with the ROLE_ARN role of the environment through OIDC. No official icon for GitHub: generic Git repository icon.",
+)
+node(
     "o_r53",
-    G(300),
+    OTH(440),
     "edge",
     "route-53",
-    "Route 53 zone",
-    "validation record",
-    "The existing hosted zone of the account (GitHub variable ROUTE53_ZONE_ID). CloudFormation writes the certificate validation CNAME into it; the zone is not created by this repository.",
+    "Public DNS",
+    "DNS repository",
+    "The validation CNAME of the certificate in public DNS. The DNS repository applies the records of the environment domain from the DNS contract this repository publishes in SSM (us-east-2, /oecalc/<env>/dns-contract/webpage). This repository writes no DNS record and holds no hosted zone.",
+)
+node(
+    "o_ctr",
+    U2(0, 440),
+    "ops",
+    "ssm-parameter-store",
+    "DNS contract",
+    "SSM, us-east-2",
+    "Parameters /oecalc/<env>/dns-contract/webpage/records/<id> and manifests/<kind>: the validation record (Certificate workflow) and the A and AAAA alias records (deployment). Names and targets of public records only.",
 )
 node(
     "o_acm",
@@ -762,16 +780,42 @@ node(
 )
 node("o_cog", U2(2, 160), "auth", "cognito", "Cognito pool", "two app clients", COG)
 edge(
+    "o_gh_acm",
+    "o_gh",
+    "o_acm",
+    "control",
+    "cert stack",
+    fromSide="r",
+    toSide="t",
+    fromAt=0.8,
+    toAt=0.4,
+    via=[[496, 345]],
+    labelAt=0.7,
+)
+edge(
+    "o_gh_ctr",
+    "o_gh",
+    "o_ctr",
+    "control",
+    "validation record",
+    fromSide="r",
+    toSide="t",
+    fromAt=0.3,
+    via=[[764, 317]],
+    labelAt=0.75,
+)
+edge(
+    "o_r53_ctr", "o_r53", "o_ctr", "event", "reads contract", fromSide="r", toSide="l", labelAt=0.75
+)
+edge(
     "o_acm_r53",
     "o_acm",
     "o_r53",
     "event",
     "DNS validation",
-    fromSide="t",
+    fromSide="l",
     toSide="b",
-    fromAt=0.9,
-    toAt=0.9,
-    labelAt=0.25,
+    labelAt=0.3,
 )
 edge("o_acm_alarm", "o_acm", "o_alarm", "data", "", fromSide="r", toSide="l")
 edge("o_alarm_topic", "o_alarm", "o_topic", "alert", "", fromSide="r", toSide="l")
@@ -800,29 +844,38 @@ edge(
 edge("o_cli_cog", "o_cli", "o_cog", "call", "public client", fromSide="r", toSide="l", labelAt=0.5)
 scene(
     "7. Certificate and users",
-    "The operations the owner relies on: the certificate renews itself and warns before expiry; users exist only when the owner creates them.",
+    "The operations the owner relies on: the certificate is requested by its own workflow, validated through the DNS repository, renews itself and warns before expiry; users exist only when the owner creates them.",
     [
         step(
-            "DNS validation",
-            "CloudFormation writes the validation record into the existing zone and ACM issues the RSA 2048 certificate in us-east-1.",
-            flow=["o_acm_r53"],
+            "The Certificate workflow",
+            "Run by hand per environment. It creates or updates the us-east-1 certificate stack through a guarded change set; the certificate (RSA 2048) waits for DNS validation.",
+            flow=["o_gh_acm"],
+        ),
+        step(
+            "Validation record to the contract",
+            "Before any wait, the workflow reads the validation CNAME from ACM and publishes it as the validation kind of the DNS contract. A first run then ends red on purpose.",
+            flow=["o_gh_ctr"],
+        ),
+        step(
+            "The DNS repository applies it",
+            "The owner applies the DNS repository, which reads the contract and writes the CNAME into public DNS. This repository writes no DNS record.",
+            flow=["o_r53_ctr"],
+        ),
+        step(
+            "Second run: ISSUED",
+            "The workflow runs again; ACM finds the record and issues the certificate (prod also gets termination protection and a stack policy). The deployment refuses a certificate that is not ISSUED or not for the web domain.",
+            flow=["o_gh_acm", "o_acm_r53"],
         ),
         step(
             "Renewal is automatic",
-            "A DNS-validated certificate renews by itself as long as the validation record stays. The CloudFormation deploy script refuses a certificate that is not ISSUED or not for the environment domain.",
+            "A DNS-validated certificate renews by itself as long as the validation record stays in DNS.",
             pulse=["o_acm"],
         ),
         step(
             "Expiry alarms",
-            "Once a day the minimum DaysToExpiry is compared with 30 and 7 days; at or below, the alarm goes to ALARM and notifies the web alert topic in us-east-1.",
-            flow=["o_acm_alarm", "o_alarm_topic"],
+            "Once a day the minimum DaysToExpiry is compared with 30 and 7 days; at or below, the alarm notifies the web alert topic in us-east-1, which e-mails the owner on ALARM and on OK.",
+            flow=["o_acm_alarm", "o_alarm_topic", "o_topic_owner"],
             alarm=["o_alarm"],
-        ),
-        step(
-            "E-mail to the owner",
-            "The topic e-mails the owner on ALARM and on OK.",
-            flow=["o_topic_owner"],
-            pulse=["o_owner"],
         ),
         step(
             "Only the owner creates users",
@@ -848,29 +901,38 @@ node(
     "git-repository-light",
     "GitHub",
     "Actions, OIDC",
-    "GitHub Actions of this repository: deploy-dev.yml (develop) and deploy-prod.yml (main) call deploy.yml on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today: a push runs CI only). It assumes the ROLE_ARN role of the environment through OIDC; that role is not created by this repository. No official icon for GitHub: generic Git repository icon.",
+    "GitHub Actions of this repository: deploy-dev.yml (develop) and deploy-prod.yml (main) run CI and then deploy.yml on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today: a push runs no job). CloudFormation only: IAC_TOOL=terraform fails in the first step. It assumes the ROLE_ARN role of the environment through OIDC; that role is not created by this repository. No official icon for GitHub: generic Git repository icon.",
+)
+node(
+    "p_dns",
+    OTH(40),
+    "edge",
+    "route-53",
+    "Public DNS",
+    "DNS repository",
+    "The DNS repository reads the alias kind of the contract and applies the A and AAAA records of the web domain. This repository writes no DNS record.",
 )
 node(
     "p_ssm",
-    OTH(80),
+    OTH(120),
     "ops",
     "ssm-parameter-store",
     "SSM parameter",
     "artifacts name",
-    "/<org>/account-addons/sam-artifacts/bucket-name, created by the account add-ons repository. A missing parameter stops the deployment.",
+    "/addons/org/sam-artifacts/bucket-name, created by the account add-ons repository. A missing parameter stops the deployment.",
 )
 node(
     "p_art",
-    OTH(170),
+    OTH(200),
     "data",
     "s3-bucket",
     "SAM artifacts",
     "add-ons bucket",
-    "Shared artifacts bucket of the account add-ons repository. sam package uploads the BFF code under the prefix of this repository and environment.",
+    "Shared artifacts bucket of the account add-ons repository. sam package uploads the nested templates and the BFF code under the prefix of this repository and environment.",
 )
 node(
     "p_back",
-    OTH(680),
+    OTH(620),
     "compute",
     "generic-application-light",
     "Backend repos",
@@ -878,13 +940,31 @@ node(
     "The backend repositories. They read COGNITO_USER_POOL_ID and COGNITO_APP_CLIENT_ID from their own GitHub environment variables; the owner copies them there by hand. No official icon: generic application icon.",
 )
 node(
+    "p_ctr",
+    U2(0, 80),
+    "ops",
+    "ssm-parameter-store",
+    "DNS contract",
+    "alias kind",
+    "/oecalc/<env>/dns-contract/webpage: the A and AAAA alias records of the web domain to the distribution, written from the DistributionDomainName output after the root stack completes. Also uploaded as the artifact dns-contract-alias-<env>.",
+)
+node(
     "p_stk",
     U2(1, 300),
     "ops",
     "cfn-stack",
-    "Four stacks",
-    "guarded change sets",
-    "auth, cert (us-east-1), auth-bff (SAM) and frontend, in that order, through scripts/cfn_deploy.py. With IAC_TOOL=terraform, Terragrunt builds the same resources instead.",
+    "Root stack",
+    "3 nested, guarded",
+    "stk-useast2-oecalc-web-<env> with the nested stacks auth, auth-bff (SAM) and frontend, deployed by scripts/cfn_deploy.py through one root change set that includes the nested change sets.",
+)
+node(
+    "p_cert",
+    U1(0),
+    "auth",
+    "certificate-manager",
+    "Cert stack",
+    "read only here",
+    "stk-useast1-oecalc-web-cert-<env>, created by the Certificate workflow. The deployment only reads its CertificateArn output and checks that the certificate is ISSUED for the web domain.",
 )
 node(
     "p_s3",
@@ -918,7 +998,42 @@ edge(
     fromAt=0.6,
     labelAt=0.8,
 )
+edge(
+    "p_gh_cert",
+    "p_gh",
+    "p_cert",
+    "control",
+    "ISSUED?",
+    fromSide="b",
+    toSide="l",
+    fromAt=0.95,
+    labelAt=0.85,
+)
 edge("p_gh_stk", "p_gh", "p_stk", "control", "change sets", fromSide="r", toSide="l", labelAt=0.2)
+edge(
+    "p_gh_ctr",
+    "p_gh",
+    "p_ctr",
+    "control",
+    "alias contract",
+    fromSide="r",
+    toSide="l",
+    fromAt=0.1,
+    toAt=0.7,
+    via=[[640, 305]],
+    labelAt=0.3,
+)
+edge(
+    "p_dns_ctr",
+    "p_dns",
+    "p_ctr",
+    "event",
+    "reads contract",
+    fromSide="r",
+    toSide="l",
+    toAt=0.3,
+    labelAt=0.5,
+)
 edge(
     "p_gh_back",
     "p_gh",
@@ -949,38 +1064,43 @@ edge(
     "invalidate, smoke test",
     fromSide="b",
     toSide="l",
-    fromAt=0.8,
+    fromAt=0.75,
     labelAt=0.7,
 )
 scene(
     "8. Release",
-    "What a deployment of dev (develop) or prod (main) does, after CI is green. docs/workflows-flow-animation.html shows every job, step and failure.",
+    "What a deployment of dev (develop) or prod (main) does, after CI is green. docs/workflows-flow-animation.html shows every job, step and failure, and the Certificate workflow.",
     [
         step(
             "Run, then CI",
-            "Deploy DEV (develop) and Deploy PROD (main) run the six CI jobs first. The reusable deployment follows on a manual run, or on a push only when DEPLOY_ON_PUSH is 'true' (today a push runs CI only).",
+            "Deploy DEV (develop) and Deploy PROD (main) run the six CI jobs, then the reusable deployment, on a manual run, or on a push only when DEPLOY_ON_PUSH is 'true' (today a push runs no job).",
             pulse=["p_gh"],
         ),
         step(
             "Guards before any change",
-            "IAC_TOOL value, branch and environment pair, variables and secrets, the OIDC login, the account check and the owner guard. Any failure stops the job before AWS changes.",
+            "Terraform rejected, mode and build inputs, then the front checks (branch, configuration, OIDC login, account, old stacks, permissions boundary, artifacts bucket, prod web ACL) and the owner guard. Any failure stops the job before AWS changes.",
             pulse=["p_gh"],
         ),
         step(
-            "Package the BFF",
-            "The deploy script reads the artifacts bucket name from SSM and runs sam build and sam package into that bucket of the add-ons repository.",
+            "The certificate must be ISSUED",
+            "The deploy script reads the CertificateArn output of the us-east-1 certificate stack and stops unless the certificate is ISSUED for the web domain: run the Certificate workflow first.",
+            flow=["p_gh_cert", "~p_gh_cert"],
+        ),
+        step(
+            "Package with SAM",
+            "The script reads the artifacts bucket name from SSM, then sam build and sam package of the root template put the nested templates and the BFF code in that bucket of the add-ons repository.",
             flow=["p_gh_ssm", "p_gh_art"],
         ),
         step(
-            "Four stacks, guarded change sets",
-            "auth, cert, auth-bff, frontend. A change set runs only if it adds resources or changes them in place; replacing or removing anything is refused. prod also gets termination protection and a stack policy.",
+            "One guarded root change set",
+            "One change set on the root includes the nested change sets. The guard refuses any replacement or removal; only then it is executed. prod also gets termination protection and the root and nested stack policies.",
             flow=["p_gh_stk"],
             pulse=["p_stk"],
         ),
         step(
-            "Deployed code is verified",
-            "After the auth-bff stack the script compares the CodeSha256 of the function with the SHA-256 of the uploaded package.",
-            pulse=["p_stk"],
+            "Alias records to the contract",
+            "The deployed code hash is compared with the upload, then the A and AAAA alias records go to the DNS contract. The DNS repository reads it and applies them; this repository writes no DNS record.",
+            flow=["p_gh_ctr", "p_dns_ctr"],
         ),
         step(
             "Hand-off values",
@@ -988,14 +1108,9 @@ scene(
             flow=["p_gh_back"],
         ),
         step(
-            "Build and upload the page",
-            "flutter build web with the environment values (dev-only values are refused for prod), then aws s3 sync --delete to the web bucket.",
-            flow=["p_gh_s3"],
-        ),
-        step(
-            "Invalidate the cache",
-            "A CloudFront invalidation of /* makes every edge fetch the new files.",
-            flow=["p_gh_cf"],
+            "Build, upload, invalidate",
+            "flutter build web with the environment values (dev-only values are refused for prod), aws s3 sync --delete to the web bucket, then a CloudFront invalidation of /*.",
+            flow=["p_gh_s3", "p_gh_cf"],
         ),
         step(
             "Smoke tests",

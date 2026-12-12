@@ -18,10 +18,17 @@ groups in
 project, found by
    naming convention (they carry no tags); read once because CloudFront is global.
 
+6. CloudFormation stacks of the environment: the root stack and the certificate stack named in
+   templates/stacks.json, and the nested stacks of the root (found by their parent id, not by a
+   name), in every checked Region; stacks that are DELETE_COMPLETE are not listed.
+7. The DNS contract sub-path of the webpage (/<context>/<env>/dns-contract/webpage, names only,
+   never values) in the Region of the parameters (us-east-2); a destroy removes it last.
+
 Usage: python scripts/post_destroy_check.py --repo-name <repository> --env dev [--profile P]
            [--region us-east-2 --region us-east-1] [--context oecalc] [--strict-secrets]
-Exit code 0 when nothing unexpected is left, 1 otherwise, 2 when a read fails. Only list and
-describe calls are made.
+Exit code 0 when nothing unexpected is left, 1 otherwise, 2 when a read fails (the CloudFormation
+stacks and DNS contract checks are mandatory: a missing permission there is a failed read).
+Only list and describe calls are made.
 """
 
 from __future__ import annotations
@@ -34,6 +41,8 @@ import sys
 import time
 from collections.abc import Callable
 from typing import Any
+
+from iac_common import ConfigError, load_stacks
 
 
 def aws(args: list[str], profile: str | None, region: str) -> dict[str, Any]:
@@ -50,6 +59,35 @@ def aws(args: list[str], profile: str | None, region: str) -> dict[str, Any]:
 
 
 DEFAULT_REGIONS = ("us-east-2", "us-east-1")
+CONTRACT_REGION = "us-east-2"
+# Every stack status but DELETE_COMPLETE (a deleted stack is only a record for 90 days).
+LIVE_STACK_STATUSES = (
+    "CREATE_IN_PROGRESS",
+    "CREATE_FAILED",
+    "CREATE_COMPLETE",
+    "ROLLBACK_IN_PROGRESS",
+    "ROLLBACK_FAILED",
+    "ROLLBACK_COMPLETE",
+    "DELETE_IN_PROGRESS",
+    "DELETE_FAILED",
+    "UPDATE_IN_PROGRESS",
+    "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS",
+    "UPDATE_COMPLETE",
+    "UPDATE_FAILED",
+    "UPDATE_ROLLBACK_IN_PROGRESS",
+    "UPDATE_ROLLBACK_FAILED",
+    "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS",
+    "UPDATE_ROLLBACK_COMPLETE",
+    "REVIEW_IN_PROGRESS",
+    "IMPORT_IN_PROGRESS",
+    "IMPORT_COMPLETE",
+    "IMPORT_ROLLBACK_IN_PROGRESS",
+    "IMPORT_ROLLBACK_FAILED",
+    "IMPORT_ROLLBACK_COMPLETE",
+)
+# Proof that the stacks and the DNS contract are gone: a failure of these (also a missing
+# permission) stops the run with exit code 2 instead of being skipped.
+MANDATORY_CHECKS = ("cloudformation stacks", "dns contract")
 _CACHE: dict[str, set[str]] = {}
 
 
@@ -301,6 +339,32 @@ def collect_region(
                 if ours(tags):
                     left.append(("log group", f"{name} [{region}]"))
 
+    def cloudformation_stacks() -> None:
+        listed = aws(
+            ["cloudformation", "list-stacks", "--stack-status-filter", *LIVE_STACK_STATUSES],
+            a.profile,
+            region,
+        )
+        roots = {entry["stack"] for entry in load_stacks(a.env)[1]}
+        for item in listed.get("StackSummaries", []):
+            name = item["StackName"]
+            parent = str(item.get("RootId") or item.get("ParentId") or "")
+            label = f"{name} [{region}] ({item['StackStatus']})"
+            if name in roots:
+                left.append(("cloudformation stack", label))
+            elif any(f":stack/{root}/" in parent for root in roots):
+                left.append(("cloudformation nested stack", label))
+
+    def dns_contract() -> None:
+        path = f"/{a.context}/{a.env}/dns-contract/webpage"
+        listed = aws(
+            ["ssm", "get-parameters-by-path", "--path", path, "--recursive"], a.profile, region
+        )
+        left.extend(
+            ("dns contract parameter", f"{item['Name']} [{region}]")
+            for item in listed.get("Parameters", [])
+        )
+
     def cloudfront_origin_access_controls() -> None:
         listed = aws(["cloudfront", "list-origin-access-controls"], a.profile, region)
         for item in listed.get("OriginAccessControlList", {}).get("Items", []):
@@ -324,7 +388,10 @@ def collect_region(
         ("sns topics", topics),
         ("cloudwatch alarms", alarms),
         ("log groups", log_groups),
+        ("cloudformation stacks", cloudformation_stacks),
     ]
+    if region == CONTRACT_REGION:
+        checks.append(("dns contract", dns_contract))
     if first:
         checks.insert(2, ("iam roles", iam_roles))
         # CloudFront is a global service: read once. Names follow
@@ -334,7 +401,10 @@ def collect_region(
             ("cloudfront response headers policies", cloudfront_response_headers_policies)
         )
     for name, fn in checks:
-        optional(f"{name} [{region}]", fn)
+        if name in MANDATORY_CHECKS:
+            fn()
+        else:
+            optional(f"{name} [{region}]", fn)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -379,6 +449,7 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.TimeoutExpired,
         json.JSONDecodeError,
         KeyError,
+        ConfigError,
     ) as exc:
         print(f"cannot complete the check: {exc}")
         return 2

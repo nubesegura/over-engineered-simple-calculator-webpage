@@ -8,11 +8,15 @@ data "aws_region" "current" {}
 
 data "aws_caller_identity" "current" {}
 
+data "aws_partition" "current" {}
+
 locals {
   # Team naming convention: <acronym>-<region>-<context>[-<descriptor>]-<env-type>
   name_mid      = "${replace(data.aws_region.current.region, "-", "")}-${var.context}"
   function_name = "fnc-${local.name_mid}-auth-bff-${var.env_type}"
   tracing       = var.tracing_mode == "Active"
+
+  permissions_boundary_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:policy/${var.permissions_boundary_name}"
 }
 
 # ---------------------------------------------------------
@@ -98,6 +102,9 @@ resource "aws_iam_role" "bff" {
   # IAM roles are global: the region segment (shared by every resource) keeps the convention.
   name               = "iamr-${local.name_mid}-auth-bff-${var.env_type}"
   assume_role_policy = data.aws_iam_policy_document.assume.json
+
+  # The account baseline denies CreateRole without its permissions boundary, and the boundary cannot be removed later.
+  permissions_boundary = local.permissions_boundary_arn
 }
 
 resource "aws_iam_role_policy" "bff" {

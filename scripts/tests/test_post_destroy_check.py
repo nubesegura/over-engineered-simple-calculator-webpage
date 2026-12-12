@@ -19,10 +19,12 @@ class FakeCli:
     def __init__(self, answers: dict[tuple[str, str, str], Any] | None = None) -> None:
         self.answers = answers or {}
         self.calls: list[tuple[str, str, str]] = []
+        self.commands: list[tuple[list[str], str]] = []
 
     def __call__(self, args: list[str], profile: str | None, region: str) -> dict[str, Any]:
         key = (args[0], args[1], region)
         self.calls.append(key)
+        self.commands.append((args, region))
         answer = self.answers.get(key, {})
         if isinstance(answer, Exception):
             raise answer
@@ -253,3 +255,108 @@ def test_cloudfront_empty_lists_are_clean(monkeypatch: pytest.MonkeyPatch) -> No
         }
     )
     assert run(monkeypatch, cli) == 0
+
+
+# -- spec 010: root and nested stacks, certificate stack, DNS contract sub-path ------------------
+ROOT_ARN = "arn:aws:cloudformation:us-east-2:000000000000:stack/stk-useast2-oecalc-web-dev/uuid"
+OTHER_ARN = "arn:aws:cloudformation:us-east-2:000000000000:stack/stk-useast2-oecalc-web-prod/uuid"
+
+
+def summary(name: str, status: str = "CREATE_COMPLETE", root: str | None = None) -> dict[str, Any]:
+    item: dict[str, Any] = {"StackName": name, "StackStatus": status}
+    if root:
+        item.update({"ParentId": root, "RootId": root})
+    return item
+
+
+def test_root_nested_and_certificate_stacks_are_left_over(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli = FakeCli(
+        {
+            ("cloudformation", "list-stacks", EAST2): {
+                "StackSummaries": [
+                    summary("stk-useast2-oecalc-web-dev", "DELETE_FAILED"),
+                    summary("stk-useast2-oecalc-web-dev-AuthStack-AB12", root=ROOT_ARN),
+                    summary("stk-useast2-oecalc-web-prod"),
+                    summary("stk-useast2-oecalc-web-prod-AuthStack-CD34", root=OTHER_ARN),
+                    summary("unrelated-stack"),
+                ]
+            },
+            ("cloudformation", "list-stacks", EAST1): {
+                "StackSummaries": [summary("stk-useast1-oecalc-web-cert-dev")]
+            },
+        }
+    )
+    assert run(monkeypatch, cli) == 1
+    out = capsys.readouterr().out
+    assert "cloudformation stack: stk-useast2-oecalc-web-dev [us-east-2] (DELETE_FAILED)" in out
+    assert "cloudformation nested stack: stk-useast2-oecalc-web-dev-AuthStack-AB12" in out
+    assert "cloudformation stack: stk-useast1-oecalc-web-cert-dev [us-east-1]" in out
+    left = out.split("LEFT OVER")[1].split("Expected")[0]
+    assert "prod" not in left and "unrelated" not in left
+
+
+def test_deleted_stacks_are_not_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    cli = FakeCli()
+    assert run(monkeypatch, cli) == 0
+    asked = [args for args, _ in cli.commands if args[:2] == ["cloudformation", "list-stacks"]]
+    assert len(asked) == 2
+    for args in asked:
+        statuses = args[args.index("--stack-status-filter") + 1 :]
+        assert "DELETE_COMPLETE" not in statuses and "DELETE_FAILED" in statuses
+
+
+def test_contract_parameters_of_the_webpage_sub_path_are_left_over_without_values(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = "/oecalc/dev/dns-contract/webpage"
+    cli = FakeCli(
+        {
+            ("ssm", "get-parameters-by-path", EAST2): {
+                "Parameters": [{"Name": f"{base}/manifests/alias", "Value": "contract-value"}]
+            }
+        }
+    )
+    assert run(monkeypatch, cli) == 1
+    out = capsys.readouterr().out
+    assert f"dns contract parameter: {base}/manifests/alias [us-east-2]" in out
+    assert "contract-value" not in out
+    path_args = [a for a, r in cli.commands if a[:2] == ["ssm", "get-parameters-by-path"]]
+    assert len(path_args) == 1
+    assert path_args[0][path_args[0].index("--path") + 1] == base
+    assert "--recursive" in path_args[0] and "--with-decryption" not in path_args[0]
+
+
+def test_the_contract_is_read_only_in_its_own_region(monkeypatch: pytest.MonkeyPatch) -> None:
+    cli = FakeCli()
+    assert run(monkeypatch, cli, "--region", EAST1) == 0
+    assert all(service != "ssm" for service, _, _ in cli.calls)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [("cloudformation", "list-stacks", EAST2), ("cloudformation", "list-stacks", EAST1)],
+)
+@pytest.mark.parametrize("error", ["AccessDenied", "not authorized", "Throttling", "boom"])
+def test_a_failed_cloudformation_stacks_check_fails_the_run_and_never_says_zero(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    key: tuple[str, str, str],
+    error: str,
+) -> None:
+    assert run(monkeypatch, FakeCli({key: RuntimeError(error)})) == 2
+    out = capsys.readouterr().out
+    assert "cannot complete the check" in out
+    assert "LEFT OVER: 0" not in out and "SKIPPED" not in out
+
+
+@pytest.mark.parametrize("error", ["AccessDenied", "not authorized", "Throttling"])
+def test_a_failed_dns_contract_check_fails_the_run_and_never_says_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: str
+) -> None:
+    cli = FakeCli({("ssm", "get-parameters-by-path", EAST2): RuntimeError(error)})
+    assert run(monkeypatch, cli) == 2
+    out = capsys.readouterr().out
+    assert "cannot complete the check" in out
+    assert "LEFT OVER: 0" not in out and "SKIPPED" not in out

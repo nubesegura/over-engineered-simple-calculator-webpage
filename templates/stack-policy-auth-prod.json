@@ -10,15 +10,16 @@
     {
       "Sid": "ProtectStatefulResources",
       "Effect": "Deny",
-      "Action": ["Update:Replace", "Update:Delete"],
+      "Action": [
+        "Update:Replace",
+        "Update:Delete"
+      ],
       "Principal": "*",
       "Resource": [
-        "LogicalResourceId/UserPool",
+        "LogicalResourceId/UserPoolProd",
         "LogicalResourceId/AppClient",
-        "LogicalResourceId/AppClientSecret",
         "LogicalResourceId/PublicAppClient",
-        "LogicalResourceId/Distribution",
-        "LogicalResourceId/WebBucket"
+        "LogicalResourceId/AppClientSecret"
       ]
     }
   ]

@@ -36,7 +36,12 @@ def is_requirements_name(path: str) -> bool:
 
 
 def is_dependency_file(path: str) -> bool:
-    """Return True for any file name that can carry Python dependencies (used for private-repository gating)."""
+    """Return True for any file name that can carry Python dependencies (used for private-repository gating).
+
+    The generated scan-tools requirements are not a dependency change of the repository.
+    """
+    if path == SCAN_TOOLS_REQUIREMENTS:
+        return False
     return is_requirements_name(path) or PurePosixPath(path).name == "pyproject.toml"
 
 

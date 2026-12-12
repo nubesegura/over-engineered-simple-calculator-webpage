@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from botocore.exceptions import ProfileNotFound
-from fakes import FakeFactory, client_error
+from fakes import FakeFactory, FakeParameterStore, client_error
 
 import iac_owner_guard as guard
 
@@ -28,8 +28,11 @@ STATE_WITH_RESOURCES = json.dumps(
     }
 )
 STATE_EMPTY = json.dumps({"version": 4, "resources": []})
-AUTH_STACK = "stk-useast2-oecalc-auth-dev"
-CERT_STACK = "stk-useast1-oecalc-cert-dev"
+ROOT_STACK = "stk-useast2-oecalc-web-dev"
+CERT_STACK = "stk-useast1-oecalc-web-cert-dev"
+LEGACY_STACK = "stk-useast2-oecalc-auth-dev"
+STATE_PARAMETER = "/addons/org/tfstate/bucket-name"
+STATE_BUCKET = f"bckt-addons-tfstate-org-{ACCOUNT}-us-east-2-an"
 
 
 class FakeCfn:
@@ -50,22 +53,16 @@ class FakeCfn:
         return {"Stacks": [{"StackName": StackName, "StackStatus": self.stacks[StackName]}]}
 
 
-class FakeSts:
-    def __init__(self, error: str | None = None) -> None:
-        self.error = error
-
-    def get_caller_identity(self) -> dict[str, str]:
-        if self.error:
-            raise client_error(self.error)
-        return {"Account": ACCOUNT}
-
-
 class FakeS3:
     def __init__(self, states: dict[str, str] | None = None, error: str | None = None) -> None:
         self.states = states or {}
         self.error = error
+        self.buckets: list[str] = []
+        self.keys: list[str] = []
 
     def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        self.buckets.append(Bucket)
+        self.keys.append(Key)
         if self.error:
             raise client_error(self.error)
         for unit, body in self.states.items():
@@ -79,13 +76,15 @@ def factory(
     states: dict[str, str] | None = None,
     cfn_error: str | None = None,
     s3_error: str | None = None,
-    sts_error: str | None = None,
+    parameters: dict[str, str] | None = None,
     malformed: bool = False,
 ) -> FakeFactory:
     return FakeFactory(
         {
             ("cloudformation", "*"): FakeCfn(stacks or {}, cfn_error, malformed),
-            ("sts", "*"): FakeSts(sts_error),
+            ("ssm", "*"): FakeParameterStore(
+                {STATE_PARAMETER: STATE_BUCKET} if parameters is None else parameters
+            ),
             ("s3", "*"): FakeS3(states, s3_error),
         }
     )
@@ -107,13 +106,13 @@ def run(argv: list[str], fake: FakeFactory, environ: dict[str, str] | None = Non
     ],
 )
 def test_tool_and_ownership_matrix(tool: str, owner: str, expected: int) -> None:
-    stacks = {AUTH_STACK: "CREATE_COMPLETE"} if owner == "cloudformation" else {}
+    stacks = {ROOT_STACK: "CREATE_COMPLETE"} if owner == "cloudformation" else {}
     states = {"edge/auth": STATE_WITH_RESOURCES} if owner == "terraform" else {}
     assert run(["check", "--env", "dev", "--tool", tool], factory(stacks, states)) == expected
 
 
 def test_both_owners_is_inconsistent() -> None:
-    fake = factory({AUTH_STACK: "CREATE_COMPLETE"}, {"edge/auth": STATE_WITH_RESOURCES})
+    fake = factory({ROOT_STACK: "CREATE_COMPLETE"}, {"edge/auth": STATE_WITH_RESOURCES})
     assert run(["check", "--env", "dev", "--tool", "cloudformation"], fake) == 3
     assert run(["detect", "--env", "dev"], fake) == 3
 
@@ -127,7 +126,7 @@ def test_unset_tool_resolves_to_cloudformation(value: str | None) -> None:
 
 
 def test_tool_from_environment_variable() -> None:
-    fake = factory({AUTH_STACK: "CREATE_COMPLETE"})
+    fake = factory({ROOT_STACK: "CREATE_COMPLETE"})
     assert run(["check", "--env", "dev"], fake, {"IAC_TOOL": "terraform"}) == 2
 
 
@@ -179,7 +178,8 @@ def test_missing_state_object_or_bucket_counts_as_none(code: str) -> None:
         factory(malformed=True),
         factory(s3_error="AccessDenied"),
         factory(s3_error="SlowDown"),
-        factory(sts_error="AccessDenied"),
+        factory(parameters={}),
+        factory(parameters={STATE_PARAMETER: ""}),
         factory(states={"edge/auth": "not json"}),
         factory(states={"edge/auth": json.dumps({"version": 4})}),
         factory(states={"edge/auth": json.dumps({"resources": "x"})}),
@@ -200,8 +200,10 @@ def test_oversized_state_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     ("stacks", "states", "owner"),
     [
         ({}, {}, "none"),
-        ({AUTH_STACK: "CREATE_COMPLETE"}, {}, "cloudformation"),
+        ({ROOT_STACK: "CREATE_COMPLETE"}, {}, "cloudformation"),
+        ({CERT_STACK: "CREATE_COMPLETE"}, {}, "cloudformation"),
         ({}, {"edge/frontend": STATE_WITH_RESOURCES}, "terraform"),
+        ({}, {"edge/cert": STATE_WITH_RESOURCES}, "terraform"),
     ],
 )
 def test_detect_prints_owner(
@@ -219,7 +221,12 @@ def test_nothing_sensitive_is_printed(capsys: pytest.CaptureFixture[str]) -> Non
     run(["check", "--env", "dev", "--tool", "cloudformation"], fake)
     captured = capsys.readouterr()
     assert "SECRET-VALUE" not in captured.out + captured.err
-    assert ACCOUNT not in captured.out + captured.err
+    visible = [
+        line
+        for line in (captured.out + captured.err).splitlines()
+        if not line.startswith("::add-mask::")
+    ]
+    assert ACCOUNT not in "\n".join(visible)
 
 
 def test_no_temporary_file_is_created(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -247,3 +254,97 @@ def test_unknown_profile_exits_4(
         == 4
     )
     assert "::error::" in capsys.readouterr().out
+
+
+# -- spec 010: stack names, SSM bucket, legacy layout ------------------------------------------
+@pytest.mark.parametrize("stack", [ROOT_STACK, CERT_STACK])
+def test_the_root_stack_or_the_certificate_stack_alone_makes_cloudformation_the_owner(
+    stack: str,
+) -> None:
+    fake = factory({stack: "CREATE_COMPLETE"})
+    assert run(["check", "--env", "dev", "--tool", "terraform"], fake) == 2
+    assert run(["check", "--env", "dev", "--tool", "cloudformation"], fake) == 0
+
+
+def test_the_state_bucket_comes_from_ssm_and_the_four_unit_keys_are_read() -> None:
+    fake = factory()
+    run(["check", "--env", "dev", "--tool", "terraform"], fake)
+    s3 = fake.clients[("s3", "*")]
+    assert set(s3.buckets) == {STATE_BUCKET}
+    assert [k.split("/")[2] + "/" + k.split("/")[3] for k in s3.keys] == [
+        "edge/auth",
+        "edge/auth-bff",
+        "edge/cert",
+        "edge/frontend",
+    ]
+    assert ("ssm", "us-east-2") in fake.requested
+    assert all(service != "sts" for service, _ in fake.requested)
+
+
+def test_the_state_bucket_is_masked_first_and_never_printed_otherwise(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(["check", "--env", "dev", "--tool", "terraform"], factory())
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == f"::add-mask::{STATE_BUCKET}"
+    assert STATE_BUCKET not in "\n".join(out.splitlines()[1:])
+
+
+def test_detect_masks_the_bucket_on_stderr_and_keeps_stdout_for_the_owner(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run(["detect", "--env", "dev"], factory())
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["owner=none"]
+    assert f"::add-mask::{STATE_BUCKET}" in captured.err.splitlines()
+    assert STATE_BUCKET not in captured.out
+
+
+def test_a_missing_ssm_parameter_fails_closed_and_names_the_parameter(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert run(["check", "--env", "dev", "--tool", "cloudformation"], factory(parameters={})) == 4
+    out = capsys.readouterr().out
+    assert STATE_PARAMETER in out
+    assert "the account tfstate add-on is missing: owner action" in out
+
+
+def test_another_ssm_error_does_not_claim_the_add_on_is_missing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Denied:
+        def get_parameter(self, Name: str) -> dict[str, Any]:
+            raise client_error("AccessDenied")
+
+    fake = factory()
+    fake.clients[("ssm", "*")] = Denied()
+    assert run(["check", "--env", "dev", "--tool", "cloudformation"], fake) == 4
+    out = capsys.readouterr().out
+    assert "AccessDenied" in out and "add-on is missing" not in out
+
+
+def test_legacy_stacks_are_reported_separately_and_own_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = factory(
+        {LEGACY_STACK: "CREATE_COMPLETE", "stk-useast1-oecalc-cert-dev": "UPDATE_COMPLETE"}
+    )
+    assert run(["check", "--env", "dev", "--tool", "terraform"], fake) == 0
+    out = capsys.readouterr().out
+    assert "CloudFormation stacks present in dev: 0" in out
+    assert "Old-layout stacks present in dev (not an owner): 2" in out
+    assert f"  {LEGACY_STACK} (CREATE_COMPLETE)" in out
+    assert run(["detect", "--env", "dev"], fake) == 0
+    assert "owner=none" in capsys.readouterr().out
+
+
+def test_an_unreadable_legacy_stack_fails_closed() -> None:
+    class Denied(FakeCfn):
+        def describe_stacks(self, StackName: str) -> dict[str, Any]:
+            if StackName == LEGACY_STACK:
+                raise client_error("AccessDenied")
+            return super().describe_stacks(StackName)
+
+    fake = factory()
+    fake.clients[("cloudformation", "*")] = Denied({})
+    assert run(["check", "--env", "dev", "--tool", "cloudformation"], fake) == 4

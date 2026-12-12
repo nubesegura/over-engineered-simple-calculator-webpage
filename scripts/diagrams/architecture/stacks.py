@@ -1,108 +1,166 @@
 # ruff: noqa: E501 - page text: each sentence stays on one line so a change shows as one line in a diff
 """Stacks scene and the "Stacks and resources" table.
 
-build.py reads templates/stacks.json and every template: each resource of a template must have
-exactly one entry in RESOURCES (its plain purpose and the node where the page shows it). The templates use no
-Export/ImportValue: the values passed between stacks are read from CONSUMES in scripts/cfn_deploy.py, and every pair
-there must have a line in LINKS (and no line may exist without a pair).
+build.py reads templates/stacks.json, every template and the nested stacks of the root template: each resource
+must have exactly one entry in RESOURCES (its plain purpose and the node where the page shows it). The templates use
+no Export/ImportValue: the values passed between stacks are read from the root template (nested parameters, and the
+root parameter the deploy script fills from the certificate stack), and every pair there must have a line in LINKS
+(and no line may exist without a pair).
 """
 
 from typing import Any
 
 from architecture.layout import OTH, U1, U2
 
-# Unit -> slot of its node in the Stacks scene (the Region zone the stack is deployed in) and what it is for.
+# Unit -> slot of its node in the Stacks scene and what it is for. The key order is the page order (deploy order):
+# the certificate stack of the Certificate workflow, then the root stack and its nested stacks in creation order.
 UNITS: dict[str, dict[str, Any]] = {
-    "auth": {
-        "slot": U2(0, 90),
-        "desc": "Cognito user pool, the confidential app client used by the BFF, the public app client of the command-line tools, and the client secret in Secrets Manager. First, because the BFF needs the client and the secret.",
-    },
     "cert": {
         "slot": U1(1),
-        "desc": "The CloudFront certificate (us-east-1 only), the web alert topic and the two certificate expiry alarms. Before frontend, which needs the certificate.",
+        "desc": "The CloudFront certificate (us-east-1 only), the web alert topic and the two certificate expiry alarms. Created and updated by the Certificate workflow (scripts/cert_stack.py) before any deployment; the deployment only reads its CertificateArn output.",
+    },
+    "root": {
+        "slot": U2(1, 90),
+        "desc": "Root stack: only the three nested stacks, created in the order auth, auth-bff, frontend. Packaged with SAM and deployed through one change set that includes the nested change sets.",
+    },
+    "auth": {
+        "slot": U2(0, 300),
+        "desc": "Nested in the root: the Cognito user pool (two conditional definitions; prod keeps the pool if the stack is deleted), the confidential app client used by the BFF, the public app client of the command-line tools, and the client secret in Secrets Manager.",
     },
     "auth-bff": {
-        "slot": U2(1, 250),
-        "desc": "SAM stack of the BFF: function, function URL, role and policy, log group, alert topic and the Errors and Throttles alarms. Needs the client ID and the secret of auth.",
+        "slot": U2(1, 300),
+        "desc": "Nested in the root, SAM transform: function, function URL, role (with the baseline permissions boundary) and policy, log group, alert topic and the Errors and Throttles alarms. Gets the client ID and the secret ARN of auth through the root.",
     },
     "frontend": {
-        "slot": U2(2, 410),
-        "desc": "Web bucket, both origin access controls, the security headers policy, the distribution, the two invoke permissions of the BFF and the A and AAAA records. Last: it needs the certificate and the function URL host.",
+        "slot": U2(2, 300),
+        "desc": "Nested in the root: web bucket, both origin access controls, the security headers policy, the distribution and the two invoke permissions of the BFF. No DNS record: the alias records go to the DNS contract after the root completes.",
     },
 }
 
-# (producer, consumer) -> short label and how the line is drawn. The pairs come from cfn_deploy.CONSUMES; the step text names every parameter.
+# (producer, consumer) -> short label and how the line is drawn. The pairs come from the root template; the step text
+# names every parameter.
 LINKS: dict[tuple[str, str], dict[str, Any]] = {
-    ("auth", "auth-bff"): {
-        "label": "client, secret",
-        "fromSide": "r",
+    ("root", "auth"): {
+        "label": "nested",
+        "fromSide": "b",
         "toSide": "t",
-        "labelAt": 0.3,
+        "fromAt": 0.15,
+        "labelAt": 0.6,
+    },
+    ("root", "auth-bff"): {"label": "nested", "fromSide": "b", "toSide": "t", "labelAt": 0.5},
+    ("root", "frontend"): {
+        "label": "nested",
+        "fromSide": "b",
+        "toSide": "t",
+        "fromAt": 0.85,
+        "labelAt": 0.6,
+    },
+    ("auth", "auth-bff"): {
+        "label": "client, secret ARN",
+        "fromSide": "b",
+        "toSide": "b",
+        "toAt": 0.3,
+        "via": [[764, 410], [964, 410]],
+        "labelAt": 0.5,
     },
     ("auth-bff", "frontend"): {
-        "label": "function, URL host",
-        "fromSide": "r",
-        "toSide": "t",
-        "labelAt": 0.3,
+        "label": "function URL host",
+        "fromSide": "b",
+        "toSide": "b",
+        "fromAt": 0.7,
+        "toAt": 0.3,
+        "via": [[1044, 450], [1204, 450]],
+        "labelAt": 0.5,
     },
     ("cert", "frontend"): {
         "label": "certificate ARN",
         "fromSide": "r",
         "toSide": "b",
-        "labelAt": 0.4,
+        "labelAt": 0.3,
     },
 }
 
-# Stacks of other repositories shown in the Stacks scene (grey zone). Not part of the table.
+# Stacks and repositories outside this one shown in the Stacks scene (grey zone). Not part of the table.
 OTHER: dict[str, dict[str, Any]] = {
     "s_addons": {
         "slot": OTH(160),
+        "icon": "cfn-stack",
         "title": "Add-ons stack",
         "sub": "SAM artifacts",
-        "detail": "Account add-ons repository: the shared artifacts bucket and the SSM parameter with its name. Must exist before the auth-bff stack can be packaged.",
+        "detail": "Account add-ons repository: the shared artifacts bucket and the SSM parameter with its name. Must exist before the root stack can be packaged.",
+    },
+    "s_dns": {
+        "slot": OTH(300),
+        "icon": "route-53",
+        "title": "DNS repo",
+        "sub": "applies records",
+        "detail": "The DNS repository reads the DNS contract this repository publishes in SSM (us-east-2, /oecalc/<env>/dns-contract/webpage: the certificate validation record and the A and AAAA alias records) and applies the records. This repository writes no DNS record.",
     },
     "s_shared": {
-        "slot": OTH(300),
+        "slot": OTH(440),
+        "icon": "cfn-stack",
         "title": "Shared edge",
         "sub": "API hostname",
-        "detail": "shared-resources repository: the API hostname, its certificate and the weighted records of the backends. Not deployed or read by this repository.",
+        "detail": "shared-resources repository: the API hostname, its certificate and the backend records (published to the DNS repository through its own contract). Not deployed or read by this repository.",
     },
 }
 
-# Steps of the Stacks scene, in deploy order. Each step lists the units it lights; the build adds the inputs.
+# Steps of the Stacks scene, in deploy order. Each step lists the units it lights (an empty list lights only "pulse");
+# the build adds the inputs.
 STEPS: list[dict[str, Any]] = [
-    {
-        "units": ["auth"],
-        "title": "auth (us-east-2)",
-        "text": "The pool, both app clients and the secret, which CloudFormation fills from the client secret at deploy time.",
-    },
     {
         "units": ["cert"],
         "title": "cert (us-east-1)",
-        "text": "Certificate, alert topic and expiry alarms. The deploy waits up to 30 minutes for the DNS validation.",
+        "text": "Created by the Certificate workflow, not by the deployment. Its validation record goes to the DNS contract; once the DNS repository applies it, ACM issues the certificate. The deployment stops unless it is ISSUED.",
+    },
+    {
+        "units": ["root"],
+        "title": "root (us-east-2, SAM package)",
+        "text": "Packaged with SAM into the add-ons artifacts bucket and sent as one root change set that includes the nested change sets. The guard refuses any replacement or removal before anything runs.",
+        "pulse": ["s_addons"],
+    },
+    {
+        "units": ["auth"],
+        "title": "Nested: auth",
+        "text": "The pool, both app clients and the secret, which CloudFormation fills from the client secret at deploy time.",
     },
     {
         "units": ["auth-bff"],
-        "title": "auth-bff (us-east-2, SAM)",
-        "text": "Built and packaged with SAM into the add-ons artifacts bucket; after the deploy the function code hash is checked.",
+        "title": "Nested: auth-bff (SAM)",
+        "text": "The BFF function and its URL, role, logs and alarms; after the deploy the function code hash is checked against the uploaded package.",
     },
     {
         "units": ["frontend"],
-        "title": "frontend (us-east-2)",
-        "text": "Bucket, distribution, invoke permissions and DNS records. The certificate must be ISSUED for the environment domain before the change set is created.",
+        "title": "Nested: frontend",
+        "text": "Bucket, distribution and invoke permissions. The function name is rebuilt from the naming parameters, not read from auth-bff.",
+    },
+    {
+        "units": [],
+        "title": "Records by the DNS repository",
+        "text": "After the root completes, the deploy script publishes the A and AAAA alias records of the web domain (target: the distribution) as the alias kind of the DNS contract. The DNS repository applies them.",
+        "pulse": ["s_dns", "s_frontend"],
     },
     {
         "units": "all",
         "title": "The whole set",
-        "text": "Four stacks per environment, named stk-<region>-oecalc-<unit>-<env>; destroy (dev only) runs them in reverse. List one with aws cloudformation list-stack-resources --stack-name <name>; the table below lists every resource of the templates.",
+        "text": "Two top-level stacks per environment: stk-useast2-oecalc-web-<env> with three nested stacks, and stk-useast1-oecalc-web-cert-<env>. Destroy (dev only) deletes the root, then the certificate stack, then the contract. The table below lists every resource of the templates.",
     },
 ]
 
 # Every resource of every template: (plain purpose, node id where the page shows it, "" when it is not drawn).
 RESOURCES: dict[str, dict[str, tuple[str, str]]] = {
+    "root": {
+        "AuthStack": ("Nested stack of the auth template, created first.", "s_auth"),
+        "AuthBffStack": ("Nested stack of the auth-bff template (SAM), after auth.", "s_auth-bff"),
+        "FrontendStack": ("Nested stack of the frontend template, last.", "s_frontend"),
+    },
     "auth": {
-        "UserPool": (
-            "The user directory of the page: email as username, users created by the owner only, 12-character passwords, deletion protection in prod.",
+        "UserPoolNonProd": (
+            "The user directory of the page outside prod (created only when EnvType is not prod): email as username, users created by the owner only, 12-character passwords; deleted with the stack.",
+            "s_cog",
+        ),
+        "UserPoolProd": (
+            "The same user directory in prod (created only when EnvType is prod), with deletion protection and Retain: it stays if the stack is deleted.",
             "s_cog",
         ),
         "AppClient": (
@@ -124,7 +182,7 @@ RESOURCES: dict[str, dict[str, tuple[str, str]]] = {
     },
     "cert": {
         "Certificate": (
-            "TLS certificate of the environment domain for CloudFront, validated by DNS in the existing zone.",
+            "TLS certificate of the environment domain for CloudFront, validated by DNS: the validation record is applied by the DNS repository from the contract.",
             "l_acm",
         ),
         "AlertsTopic": ("Web alert topic in us-east-1 for the certificate alarms.", "o_topic"),
@@ -150,7 +208,10 @@ RESOURCES: dict[str, dict[str, tuple[str, str]]] = {
             "JSON request logs of the BFF, 30 days in dev and 365 in prod.",
             "s_logs",
         ),
-        "FunctionRole": ("Execution role of the BFF function.", "s_bff"),
+        "FunctionRole": (
+            "Execution role of the BFF function, with the baseline permissions boundary.",
+            "s_bff",
+        ),
         "FunctionRolePolicy": (
             "Lets the BFF write its own logs, read the one client secret and, when tracing is active, send X-Ray traces.",
             "s_bff",
@@ -211,7 +272,5 @@ RESOURCES: dict[str, dict[str, tuple[str, str]]] = {
             "Allows only this distribution to invoke the BFF function through its URL.",
             "s_bff",
         ),
-        "WebRecordA": ("IPv4 alias of the environment domain to the distribution.", "l_r53"),
-        "WebRecordAAAA": ("IPv6 alias of the environment domain to the distribution.", "l_r53"),
     },
 }

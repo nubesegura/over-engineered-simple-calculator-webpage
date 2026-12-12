@@ -10,8 +10,8 @@ import yaml
 
 from security_scan.common import ScanError, tracked_files
 from security_scan.config import REPO_CONFIG_NAME, Limitation, RepoConfig, parse_repo_config
-from security_scan.dependabot_check import CONFIG_PATHS, ECOSYSTEMS, SCAN_WORKFLOW, discover, limitation_applies
-from security_scan.dependabot_merge import merge_dependabot, read_existing
+from security_scan.dependabot_check import CONFIG_PATHS, discover, limitation_applies
+from security_scan.dependabot_merge import GENERATED_HEADER, merge_dependabot, read_existing
 from security_scan.manifests import find_manifests
 
 SCAN_DIR = Path(__file__).resolve().parent.parent
@@ -136,30 +136,19 @@ def check_files(files: Mapping[str, bytes], target: Path) -> list[str]:
     return differences
 
 
-def render_dependabot(folders: Mapping[str, Sequence[str]], scan_dir: Path = SCAN_DIR) -> str:
-    """Render a D7-compliant ``dependabot.yml`` from the folders to cover per ecosystem."""
-    block = (scan_dir / "dependabot-update.yml.tmpl").read_text(encoding="utf-8")
-    updates = []
-    for ecosystem in ECOSYSTEMS:
-        paths = sorted(folders.get(ecosystem, ()))
-        if not paths:
-            continue
-        directories = "\n".join(f'      - "{"/" if path == "." else "/" + path}"' for path in paths)
-        exclude = f'    exclude-paths:\n      - "{SCAN_WORKFLOW}"' if ecosystem == "github-actions" else ""
-        filled = _fill(block, {"ECOSYSTEM": ecosystem, "DIRECTORIES": directories, "EXCLUDE": exclude})
-        updates.append("\n".join(line for line in filled.split("\n") if line.strip()))
-    return _fill((scan_dir / "dependabot.yml.tmpl").read_text(encoding="utf-8"), {"UPDATES": "\n".join(updates)})
+def render_dependabot(folders: Mapping[str, Sequence[str]]) -> str:
+    """Render a D7a-D7c-compliant ``dependabot.yml``: the merge of an empty file, so both paths give the same bytes."""
+    text, _ = merge_dependabot(f"{GENERATED_HEADER}\nversion: 2\nupdates:\n", folders, [])
+    return text
 
 
-def dependabot_for(target: Path, entry: RepoEntry, scan_dir: Path = SCAN_DIR, notes: list[str] | None = None) -> str:
+def dependabot_for(target: Path, entry: RepoEntry, notes: list[str] | None = None) -> str:
     """Render the Dependabot file for ``target`` (merging an existing one) and return its text."""
     existing = read_existing(target, CONFIG_PATHS)
-    return build_dependabot(target, entry, existing[1] if existing else None, scan_dir, notes)
+    return build_dependabot(target, entry, existing[1] if existing else None, notes)
 
 
-def build_dependabot(
-    target: Path, entry: RepoEntry, existing: str | None, scan_dir: Path = SCAN_DIR, notes: list[str] | None = None
-) -> str:
+def build_dependabot(target: Path, entry: RepoEntry, existing: str | None, notes: list[str] | None = None) -> str:
     """Render the Dependabot file for ``target``, leaving out the known limitations.
 
     A given ``existing`` text is merged, not replaced: see ``merge_dependabot``. Notes about stale directories go to
@@ -177,7 +166,7 @@ def build_dependabot(
         for ecosystem, found in discover(target, tracked, manifests).items()
     }
     if existing is None:
-        return render_dependabot(folders, scan_dir)
+        return render_dependabot(folders)
     text, stale = merge_dependabot(existing, folders, tracked)
     if notes is not None:
         notes.extend(stale)
@@ -213,7 +202,7 @@ def run_generate(
     if dependabot:
         notes: list[str] = []
         existing = read_existing(target, CONFIG_PATHS)
-        text = build_dependabot(target, repos[repo], existing[1] if existing else None, scan_dir, notes)
+        text = build_dependabot(target, repos[repo], existing[1] if existing else None, notes)
         path = existing[0] if existing else target / DEPENDABOT_PATH
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")

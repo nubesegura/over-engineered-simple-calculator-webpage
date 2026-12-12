@@ -1,61 +1,71 @@
 """CloudFormation (SAM) deploy and destroy driver of the IAC_TOOL=cloudformation path.
 
-Stacks come from templates/stacks.json in order (auth, cert, auth-bff, frontend), each in its own
-Region. Every stack is deployed through a change set that a guard inspects before it is executed.
-The workflow runs scripts/iac_owner_guard.py first; this script does not repeat that check.
+The main stack is one us-east-2 root stack (nested auth, auth-bff and frontend) that is packaged
+with SAM and deployed through one root change set that includes the nested change sets. The
+CloudFront certificate lives in its own us-east-1 stack, managed by scripts/cert_stack.py: this
+script only reads it and never creates, changes or waits on it. The workflow runs
+scripts/iac_owner_guard.py and scripts/front_checks.py first; this script does not repeat them.
 
 Command line (credentials from the environment or --profile; run from the repository root):
 
     python scripts/cfn_deploy.py deploy --env dev|prod [--recover-rollback] [--review-only]
-                                        [--parameters-env dev|prod] [--profile P]
+                                        [--evidence] [--parameters-env dev|prod] [--profile P]
     python scripts/cfn_deploy.py destroy --env dev --mode plan|destroy [--profile P]
-    python scripts/cfn_deploy.py output --env dev|prod --unit auth --key UserPoolId [--profile P]
+    python scripts/cfn_deploy.py output --env dev|prod --key UserPoolId [--unit root|cert]
+                                        [--profile P]
+    python scripts/cfn_deploy.py check-nested-policy --env dev [--profile P]
 
 Exit codes: 0 done; 1 refused or failed (the message says why); 2 bad arguments.
-Printed text hides account IDs (12 digits) and the SUPPORT_EMAIL value; the web bucket name is never
-printed.
+Printed text hides account IDs (12 digits), the packaging bucket and the SUPPORT_EMAIL value; the
+web bucket name is never printed.
 
-deploy     Required variables (names only are validated, values are never printed): ROUTE53_ZONE_ID,
-           SUPPORT_EMAIL, and for prod also WAF_WEB_ACL_ARN. GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT
-           name the change sets. Parameters come from parameters/<env>.json, the stack tags, those
-           variables and the outputs of the producer stacks (read in the producer's Region right
-           before the consumer's change set). At the end it prints COGNITO_USER_POOL_ID,
-           COGNITO_APP_CLIENT_ID and COGNITO_PUBLIC_APP_CLIENT_ID (the public client, no secret).
-           Change-set guard: Add is allowed; Modify only when Replacement is False; Remove, Import,
-           Dynamic and anything unknown are refused; the allow-list of exceptions is empty. A
-           refused change set is printed in full and deleted. Stacks in ROLLBACK_*, DELETE_FAILED,
-           *_IN_PROGRESS and other unexpected states are refused; --disable-rollback is never used.
-           --recover-rollback (dev only) deletes a stack that is in ROLLBACK_COMPLETE, and only that
-           one, then creates it again.
-           --review-only creates the change sets with the same checks, parameter loading, guard and
-           masking, prints the guarded summary of each and never executes one. Every change set is
-           then deleted, and so is the empty REVIEW_IN_PROGRESS shell its creation left, so no stack
-           remains. Producer outputs that do not exist yet are replaced by a placeholder (the
-           printed change set is then indicative). It is not combined with --recover-rollback and it
-           does not attach protection or verify code.
-           --parameters-env (default: the value of --env) picks parameters/<name>.json, the EnvType
-           and env-type tag it must hold, and the variables that are required. Stack names, Regions
-           and the target account still come from --env. Allowed pairs (env, parameters-env): (dev,
-           dev), (prod, prod) and (dev, prod), the last one only with --review-only (rehearsal of
-           prod values). prod also enables termination protection, attaches
-           templates/stack-policy-prod.json (no replace or delete of the user pool, app client,
-           secret, distribution and web bucket) and prints a read-only drift report of the stacks
-           that already exist. The change-set guard refuses every replacement and removal, so a
-           replacement or removal in prod needs a deliberate manual change set outside this script,
-           with a separate authorization. The policy is attached again after each successful stack
-           deploy.
-destroy    dev only. plan lists what exists and the Cognito user count and changes nothing. destroy
-empties
-           the web bucket (dev only), deletes the stacks in reverse order (frontend, auth-bff, cert,
-           auth) and force-deletes the client secret if it is left pending deletion, so the name can
-           be reused.
-output     Prints one output of one stack, for the later workflow steps.
+deploy     Required variables (names only are validated, values are never printed): SUPPORT_EMAIL,
+           and for prod also WAF_WEB_ACL_ARN. GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT name the change
+           set. Optional: GITHUB_STEP_SUMMARY (the contract table is appended) and CONTRACT_DOCUMENT
+           (path where the contract document is written). Steps, each one stopping the run:
+           1. fail-fast on the certificate: the CertificateArn output of the certificate stack must
+              name an ISSUED certificate that covers the web domain;
+           2. the root stack status (ROLLBACK_COMPLETE is recreated only with --recover-rollback,
+              dev only) and, in prod, a read-only drift report;
+           3. the orphan-pool check: a user pool named like the environment's pool that is not the
+              pool of the root stack stops the run;
+           4. packaging (scripts/cfn_package.py): sam build, sam package to the add-on bucket;
+           5. one CreateChangeSet on the root (IncludeNestedStacks), the integrity check of every
+              nested template, the change-set guard (scripts/cfn_guard.py); only then the root
+              change set is executed. A refused change set is deleted, and so is the empty
+              REVIEW_IN_PROGRESS root a first create leaves;
+           6. prod only: termination protection, the root stack policy and the nested stack
+              policies, each read back; a refused or unread nested policy is a warning (AD-P1);
+           7. the deployed CodeSha256 must equal the uploaded zip, then the alias kind of the DNS
+              contract is published from the DistributionDomainName output and the summary lines
+              (COGNITO_USER_POOL_ID, COGNITO_APP_CLIENT_ID, COGNITO_PUBLIC_APP_CLIENT_ID) are
+              printed last.
+           --review-only stops after the guard, deletes the change set (and the empty root) and
+           executes nothing. --evidence (dev only, with --review-only) replaces the certificate
+           check by a placeholder ARN of the right shape, prints the OD10-1 evidence (change set
+           statuses, processed resource types of AuthBffStack, template integrity) and fails when
+           the evidence is not met. --recover-rollback is dev only and not combined with
+           --review-only. --parameters-env (default: the value of --env) picks the parameter file
+           parameters/<name>-us-east-2.json; allowed pairs (env, parameters-env): (dev, dev),
+           (prod, prod) and (dev, prod), the last one only with --review-only.
+destroy    dev only. plan lists the root stack, its nested stacks, the certificate stack, the
+           Cognito user count and the DNS contract parameter names, and changes nothing. destroy
+           empties the web bucket (all versions), deletes the root stack (nested stacks included),
+           then the certificate stack, force-deletes the client secret when it is pending deletion
+           and, last, deletes the DNS contract parameters of this repository
+           (scripts/contract_publisher.py delete-all: the webpage sub-path only). Objects in the
+           packaging bucket are not touched.
+output     Prints one output of the root stack (or, with --unit cert, of the certificate stack).
+check-nested-policy
+           Rehearsal in dev: sets the prod nested stack policies on the nested stacks, reads them
+           back, then restores an allow-all policy.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -69,33 +79,50 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+import cfn_guard
+import cfn_package
+import contract_publisher
+import front_checks
 from iac_common import (
     ENVIRONMENTS,
+    PARAMETERS_DIR,
     REPO_ROOT,
     STACKS_FILE,
     ClientFactory,
     ConfigError,
     error_code,
+    error_message,
     is_missing_stack,
     load_stacks,
     make_client_factory,
+    parameters_path,
 )
 
-BUILD_DIR = REPO_ROOT / ".aws-sam"
-PARAMETERS_DIR = REPO_ROOT / "parameters"
-STACK_POLICY_FILE = REPO_ROOT / "templates" / "stack-policy-prod.json"
-SAMCONFIG = REPO_ROOT / "samconfig.toml"
+TEMPLATES_DIR = REPO_ROOT / "templates"
+ROOT_POLICY_FILE = "stack-policy-root-prod.json"
+NESTED_POLICY_FILES = {
+    "AuthStack": "stack-policy-auth-prod.json",
+    "FrontendStack": "stack-policy-frontend-prod.json",
+}
+ALLOW_ALL_POLICY: dict[str, Any] = {
+    "Statement": [{"Effect": "Allow", "Action": "Update:*", "Principal": "*", "Resource": "*"}]
+}
 
+ROOT_UNIT = "root"
+CERT_UNIT = "cert"
+BFF_STACK = "AuthBffStack"
 CAPABILITIES = ["CAPABILITY_IAM", "CAPABILITY_NAMED_IAM", "CAPABILITY_AUTO_EXPAND"]
 TEMPLATE_BODY_LIMIT = 51200
 POLL_SECONDS = 15
 CHANGE_SET_POLL_SECONDS = 5
 CHANGE_SET_TIMEOUT_SECONDS = 10 * 60
 STACK_TIMEOUT_SECONDS = 60 * 60
-CERT_TIMEOUT_SECONDS = 30 * 60
 DRIFT_TIMEOUT_SECONDS = 10 * 60
 DELETE_SETTLE_SECONDS = 60
-REVIEW_PLACEHOLDER = "review-only-placeholder"
+POOL_PAGE_SIZE = 60
+MAX_POOL_PAGES = 100
+PLACEHOLDER_CERTIFICATE_ID = "00000000-0000-0000-0000-000000000000"
+CNAME_MARKER = "CNAMEAlreadyExists"
 NO_CHANGES_MARKERS = ("didn't contain changes", "No updates are to be performed")
 
 OK_TO_DEPLOY = frozenset(
@@ -108,31 +135,28 @@ TAG_PARAMETERS = {
     "TagRepoName": "repo-name",
 }
 REQUIRED_TAGS = ("team-owner", "project-name", "app-name", "repo-name", "env-type")
-REQUIRED_PARAMETERS = ("EnvType", "Context", "RegionCode", "DomainName")
-HIDDEN_VARIABLES = ("SUPPORT_EMAIL",)
+REQUIRED_PARAMETERS = ("EnvType", "Context", "RegionCode", "DomainName", "PermissionsBoundaryName")
+HIDDEN_VARIABLES = ("SUPPORT_EMAIL", "WAF_WEB_ACL_ARN")
 ENV_PARAMETERS = {
-    "HostedZoneId": "ROUTE53_ZONE_ID",
     "AlertEmail": "SUPPORT_EMAIL",
     "WebAclArn": "WAF_WEB_ACL_ARN",
 }
-# unit -> (parameter, producer unit, producer output key)
-CONSUMES: dict[str, list[tuple[str, str, str]]] = {
-    "auth-bff": [
-        ("AppClientId", "auth", "AppClientId"),
-        ("ClientSecretName", "auth", "AppClientSecretName"),
-        ("ClientSecretArn", "auth", "AppClientSecretArn"),
-    ],
-    "frontend": [
-        ("CertificateArn", "cert", "CertificateArn"),
-        ("BffFunctionName", "auth-bff", "FunctionName"),
-        ("BffFunctionUrlHost", "auth-bff", "FunctionUrlHost"),
-    ],
-}
+SUMMARY_OUTPUTS = (
+    ("COGNITO_USER_POOL_ID", "UserPoolId"),
+    ("COGNITO_APP_CLIENT_ID", "AppClientId"),
+    ("COGNITO_PUBLIC_APP_CLIENT_ID", "PublicAppClientId"),
+)
+EXTRA_SUMMARY_OUTPUTS = (
+    ("ISSUER_URL", "IssuerUrl"),
+    ("DISTRIBUTION_ID", "DistributionId"),
+    ("WEBSITE_URL", "WebsiteUrl"),
+)
 
 ALLOWED_PARAMETER_PAIRS = frozenset({("dev", "dev"), ("prod", "prod"), ("dev", "prod")})
 
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 FileReader = Callable[[Path], str]
+Packaging = Callable[[], cfn_package.PackagedRoot]
 
 
 class DeployError(Exception):
@@ -152,11 +176,33 @@ def hidden_values(environ: Mapping[str, str]) -> tuple[str, ...]:
     return tuple(environ.get(name, "") for name in HIDDEN_VARIABLES)
 
 
+class PolicyNotKeptError(DeployError):
+    """A stack policy was accepted but reads back empty."""
+
+
+def is_nested_policy_refusal(exc: Exception) -> bool:
+    """True only for CloudFormation's refusal of a stack policy on a nested stack.
+
+    Assumed shape (the real error code and text are not verified, task 6.6): a ValidationError
+    whose message says that a policy on a nested stack is not supported. Throttling, AccessDenied,
+    any other error and a malformed policy are not this refusal.
+    """
+    if not isinstance(exc, ClientError) or error_code(exc) != "ValidationError":
+        return False
+    message = error_message(exc).lower()
+    return "nested" in message and "policy" in message and "not supported" in message
+
+
 def error_label(exc: Exception) -> str:
     """A short, value-free description of an AWS error: the error code, or the exception type."""
     return (
         error_code(exc) if isinstance(exc, ClientError) and error_code(exc) else type(exc).__name__
     )
+
+
+def reason_of(exc: Exception) -> str:
+    """The message of our own errors, the short label of an AWS error."""
+    return str(exc) if isinstance(exc, DeployError) else error_label(exc)
 
 
 def default_runner(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -194,42 +240,16 @@ def template_parameters(template_text: str) -> dict[str, str | None]:
     return names
 
 
-def load_stack_policy() -> dict[str, Any]:
-    """The prod stack policy, checked for the shape this script relies on."""
-    policy = json.loads(STACK_POLICY_FILE.read_text(encoding="utf-8"))
+def load_stack_policy(name: str, reader: FileReader = read_utf8) -> dict[str, Any]:
+    """A prod stack policy of templates/, checked for the shape this script relies on."""
+    policy = json.loads(reader(TEMPLATES_DIR / name))
     statements = policy.get("Statement") if isinstance(policy, dict) else None
     if not (isinstance(statements, list) and len(statements) == 2):
-        raise DeployError("stack-policy-prod.json must hold one Allow and one Deny statement")
+        raise DeployError(f"{name} must hold one Allow and one Deny statement")
     allow, deny = statements
     if allow.get("Effect") != "Allow" or deny.get("Effect") != "Deny":
-        raise DeployError("stack-policy-prod.json: expected Allow first and Deny second")
+        raise DeployError(f"{name}: expected Allow first and Deny second")
     return dict(policy)
-
-
-def guard_changes(changes: list[dict[str, Any]]) -> list[str]:
-    """The violations of the change set guard (an empty list means it is safe to execute).
-
-    Add is allowed. Modify is allowed only when Replacement is explicitly False. Everything else
-    (Remove, Import, Dynamic, an unknown action or an unexpected entry) is refused. There are no
-    exceptions.
-    """
-    violations: list[str] = []
-    for change in changes:
-        detail = change.get("ResourceChange")
-        if change.get("Type") != "Resource" or not isinstance(detail, dict):
-            violations.append(f"Unexpected change entry: {json.dumps(change, default=str)[:200]}")
-            continue
-        action = detail.get("Action")
-        label = f"{detail.get('ResourceType')} {detail.get('LogicalResourceId')}"
-        if action == "Add":
-            continue
-        if action == "Modify":
-            replacement = detail.get("Replacement")
-            if replacement != "False":
-                violations.append(f"Modify with Replacement={replacement}: {label}")
-            continue
-        violations.append(f"{action} is not allowed: {label}")
-    return violations
 
 
 class Deployer:
@@ -247,6 +267,7 @@ class Deployer:
         profile: str | None = None,
         stacks_file: Path = STACKS_FILE,
         parameters_env: str | None = None,
+        package: Packaging | None = None,
     ) -> None:
         self.env = env
         self.parameters_env = parameters_env or env
@@ -265,11 +286,16 @@ class Deployer:
             self.data, self.entries = load_stacks(env, stacks_file)
         except ConfigError as exc:
             raise DeployError(str(exc)) from exc
-        self.code_uri: dict[str, str] = {}
+        self.stacks_file = stacks_file
+        self.package = package or self.default_package
+        self.domain = ""
+        self.hidden_extra: tuple[str, ...] = ()
+        self.hidden_arns: tuple[str, ...] = ()
+        self.failure_reasons: list[str] = []
 
     # -- small readers ------------------------------------------------------
     def redact(self, text: str) -> str:
-        return mask(text, hidden_values(self.environ))
+        return mask(text, (*hidden_values(self.environ), *self.hidden_extra, *self.hidden_arns))
 
     def cfn(self, entry: dict[str, Any]) -> Any:
         return self.factory("cloudformation", str(entry["region"]))
@@ -305,6 +331,22 @@ class Deployer:
             raise DeployError(f"stack {entry['stack']} does not exist")
         return {o["OutputKey"]: o["OutputValue"] for o in stack.get("Outputs", [])}
 
+    def nested_stack_ids(self, root: dict[str, Any]) -> dict[str, str]:
+        """Logical id -> physical id (stack id) of the nested stacks of the root stack."""
+        try:
+            items = self.cfn(root).list_stack_resources(StackName=root["stack"])[
+                "StackResourceSummaries"
+            ]
+        except (ClientError, BotoCoreError, KeyError) as exc:
+            raise DeployError(
+                f"cannot list the nested stacks of {root['stack']}: {error_label(exc)}"
+            ) from exc
+        return {
+            str(item["LogicalResourceId"]): str(item["PhysicalResourceId"])
+            for item in items
+            if item.get("ResourceType") == cfn_guard.STACK_TYPE and item.get("PhysicalResourceId")
+        }
+
     def output_of(self, unit: str, key: str) -> str:
         outputs = self.outputs(self.entry_of(unit))
         if key not in outputs:
@@ -313,8 +355,9 @@ class Deployer:
 
     # -- configuration ------------------------------------------------------
     def load_parameters(self) -> dict[str, Any]:
-        """parameters/<parameters-env>.json, refused when its EnvType is another environment."""
-        path = PARAMETERS_DIR / f"{self.parameters_env}.json"
+        """parameters/<parameters-env>-us-east-2.json, refused when its EnvType is another
+        environment."""
+        path = parameters_path(self.parameters_env, PARAMETERS_DIR)
         try:
             config = json.loads(self.files(path))
             parameters, tags = config["Parameters"], config["Tags"]
@@ -338,7 +381,7 @@ class Deployer:
         return dict(config)
 
     def required_variables(self) -> list[str]:
-        names = ["ROUTE53_ZONE_ID", "SUPPORT_EMAIL"]
+        names = ["SUPPORT_EMAIL"]
         return [*names, "WAF_WEB_ACL_ARN"] if self.parameters_env == "prod" else names
 
     def check_variables(self) -> None:
@@ -346,33 +389,20 @@ class Deployer:
         if missing:
             raise DeployError(f"missing required variables: {', '.join(missing)}")
 
-    def producer_output(self, unit: str, key: str, review_only: bool) -> str:
-        """An output of a producer stack; in review-only a missing one becomes a placeholder."""
-        if not review_only:
-            return self.output_of(unit, key)
-        stack = self.describe(self.entry_of(unit))
-        outputs = (
-            {}
-            if stack is None
-            else {o["OutputKey"]: o["OutputValue"] for o in stack.get("Outputs", [])}
-        )
-        return str(outputs.get(key, REVIEW_PLACEHOLDER))
-
-    def stack_parameters(
-        self, entry: dict[str, Any], config: dict[str, Any], review_only: bool = False
-    ) -> list[dict[str, str]]:
-        declared = template_parameters(self.files(REPO_ROOT / entry["template"]))
+    def root_parameters(self, config: dict[str, Any], certificate_arn: str) -> list[dict[str, str]]:
+        """Values for the parameters the root template declares, from the checked inputs only."""
+        template = self.files(REPO_ROOT / str(self.entry_of(ROOT_UNIT)["template"]))
+        declared = template_parameters(template)
         values: dict[str, str] = {k: str(v) for k, v in config["Parameters"].items()}
         for parameter, tag in TAG_PARAMETERS.items():
             values[parameter] = str(config["Tags"][tag])
         for parameter, variable in ENV_PARAMETERS.items():
             if self.environ.get(variable) is not None:
                 values[parameter] = str(self.environ[variable])
-        for parameter, unit, key in CONSUMES.get(entry["unit"], []):
-            values[parameter] = self.producer_output(unit, key, review_only)
+        values["CertificateArn"] = certificate_arn
         missing = [n for n, default in declared.items() if n not in values and default is None]
         if missing:
-            raise DeployError(f"{entry['template']}: no value for parameters {missing}")
+            raise DeployError(f"{ROOT_UNIT} template: no value for parameters {missing}")
         return [
             {"ParameterKey": name, "ParameterValue": values[name]}
             for name in declared
@@ -380,144 +410,161 @@ class Deployer:
         ]
 
     # -- checks before changes ---------------------------------------------
-    def check_hosted_zone(self, config: dict[str, Any]) -> None:
-        """Read-only: the Route 53 zone must contain the environment host (G-1)."""
-        zone_id = self.environ["ROUTE53_ZONE_ID"]
-        domain = str(config["Parameters"]["DomainName"])
-        try:
-            zone = self.factory("route53", "us-east-1").get_hosted_zone(Id=zone_id)["HostedZone"][
-                "Name"
-            ]
-        except (ClientError, BotoCoreError, KeyError) as exc:
-            raise DeployError(
-                f"cannot read the Route 53 hosted zone: {type(exc).__name__}"
-            ) from exc
-        zone_name = str(zone).rstrip(".")
-        if domain != zone_name and not domain.endswith(f".{zone_name}"):
-            raise DeployError(f"the hosted zone ROUTE53_ZONE_ID does not contain the host {domain}")
+    def check_certificate(self) -> str:
+        """Fail fast: the certificate stack names an ISSUED certificate that covers the web domain.
 
-    def artifacts_bucket(self, entry: dict[str, Any]) -> str:
-        """Name of the shared artifacts bucket, from SSM; a missing parameter or bucket stops the
-        deploy."""
-        region = str(entry["region"])
-        try:
-            bucket = str(
-                self.factory("ssm", region).get_parameter(
-                    Name=self.data["artifactsBucketParameter"]
-                )["Parameter"]["Value"]
+        Read-only. The certificate is never created, changed or waited on here (requirement 7.3).
+        """
+        env_label = self.env.upper()
+        next_step = f"run Certificate {env_label}, apply the DNS repository, then run Deploy again"
+        entry = self.entry_of(CERT_UNIT)
+        stack = self.describe(entry)
+        if stack is None:
+            raise DeployError(
+                f"the certificate stack {entry['stack']} does not exist "
+                f"(web domain {self.domain}): {next_step}"
             )
-        except (ClientError, BotoCoreError, KeyError) as exc:
+        if stack.get("StackStatus") not in OK_TO_DEPLOY:
             raise DeployError(
-                f"cannot read the artifacts bucket name from SSM ({type(exc).__name__}): "
-                "deploy the add-on artifacts bucket first"
-            ) from exc
-        try:
-            self.factory("s3", region).head_bucket(Bucket=bucket)
-        except (ClientError, BotoCoreError) as exc:
+                f"the certificate stack {entry['stack']} is {stack.get('StackStatus')}, expected "
+                f"a finished state (web domain {self.domain}): {next_step}"
+            )
+        outputs = {o["OutputKey"]: o["OutputValue"] for o in stack.get("Outputs", [])}
+        arn = outputs.get("CertificateArn")
+        if not arn:
             raise DeployError(
-                f"the artifacts bucket from SSM is not reachable ({type(exc).__name__})"
-            ) from exc
-        return bucket
-
-    def verify_certificate(self, arn: str, domain: str) -> None:
-        """The certificate must be ISSUED and issued for the environment host (us-east-1)."""
+                f"the certificate stack {entry['stack']} has no CertificateArn output (web domain "
+                f"{self.domain}): {next_step}"
+            )
         try:
-            certificate = self.factory("acm", "us-east-1").describe_certificate(CertificateArn=arn)[
-                "Certificate"
-            ]
+            certificate = self.factory("acm", str(entry["region"])).describe_certificate(
+                CertificateArn=arn
+            )["Certificate"]
         except (ClientError, BotoCoreError, KeyError) as exc:
-            raise DeployError(f"cannot describe the certificate: {type(exc).__name__}") from exc
+            raise DeployError(f"cannot describe the certificate: {error_label(exc)}") from exc
         if certificate.get("Status") != "ISSUED":
-            raise DeployError(f"the certificate is {certificate.get('Status')}, expected ISSUED")
-        if certificate.get("DomainName") != domain:
-            raise DeployError("the certificate DomainName does not match the environment host")
+            raise DeployError(
+                f"the certificate of {self.domain} is {certificate.get('Status')}, expected "
+                f"ISSUED: {next_step}"
+            )
+        names = {certificate.get("DomainName"), *certificate.get("SubjectAlternativeNames", [])}
+        if self.domain not in names:
+            raise DeployError(
+                f"the issued certificate does not cover the web domain {self.domain}: {next_step}"
+            )
+        return str(arn)
 
-    # -- SAM ----------------------------------------------------------------
-    def run_sam(self, command: list[str]) -> None:
-        full = [*command, *(["--profile", self.profile] if self.profile else [])]
+    def placeholder_certificate(self) -> str:
+        """A certificate ARN of the right shape for the evidence mode (nothing is executed)."""
         try:
-            result = self.runner(full)
-        except subprocess.TimeoutExpired as exc:
+            account = front_checks.verified_account(self.factory)
+        except front_checks.FrontCheckError as exc:
+            raise DeployError(str(exc)) from exc
+        return f"arn:aws:acm:us-east-1:{account}:certificate/{PLACEHOLDER_CERTIFICATE_ID}"
+
+    def check_orphan_pool(
+        self, root: dict[str, Any], config: dict[str, Any], status: str | None
+    ) -> None:
+        """A user pool named like this environment's pool that the root stack does not own stops
+        the run (a Retain pool left by a failed first create, design section 5)."""
+        parameters = config["Parameters"]
+        name = f"cgnp-{parameters['RegionCode']}-{parameters['Context']}-{parameters['EnvType']}"
+        known = self.outputs(root).get("UserPoolId") if status in OK_TO_DEPLOY else None
+        strays = [pool for pool in self.user_pools(root) if pool.get("Name") == name]
+        strays = [pool for pool in strays if pool.get("Id") != known]
+        if strays:
+            ids = ", ".join(str(pool.get("Id")) for pool in strays)
             raise DeployError(
-                f"{' '.join(full[:2])} timed out after {int(exc.timeout or 0)} seconds"
-            ) from exc
-        if result.returncode != 0:
-            raise DeployError(
-                f"{' '.join(full[:2])} failed: {self.redact(result.stderr.strip())[:1500]}"
+                f"a user pool named {name} exists that does not belong to {root['stack']} "
+                f"({ids}): manual cleanup first. If the pool is empty, the owner turns its "
+                "deletion protection off and deletes it; if it holds users, investigate before "
+                "anything else. Then run Deploy again"
             )
 
-    def package_sam(self, entry: dict[str, Any], bucket: str) -> str:
-        """sam build and sam package to the add-on bucket; returns the packaged template text."""
-        unit = entry["unit"]
-        build_dir = BUILD_DIR / "build" / unit
-        packaged = build_dir / "packaged.yaml"
-        common = ["--config-env", self.env, "--config-file", str(SAMCONFIG)]
-        self.run_sam(
-            [
-                "sam",
-                "build",
-                "--template-file",
-                str(REPO_ROOT / entry["template"]),
-                "--build-dir",
-                str(build_dir),
-                *common,
-            ]
-        )
-        prefix = str(self.data["artifactsPrefixPattern"]).format(
-            repository=self.data["repository"], env=self.env
-        )
-        self.run_sam(
-            [
-                "sam",
-                "package",
-                "--template-file",
-                str(build_dir / "template.yaml"),
-                "--output-template-file",
-                str(packaged),
-                "--s3-bucket",
-                bucket,
-                "--s3-prefix",
-                prefix,
-                "--region",
-                str(entry["region"]),
-                *common,
-            ]
-        )
-        text = self.files(packaged)
-        found = re.search(r"CodeUri:\s*(s3://\S+)", text)
-        if not found:
-            raise DeployError("the packaged template has no S3 CodeUri")
-        self.code_uri[unit] = found.group(1)
-        return text
+    def user_pools(self, root: dict[str, Any]) -> list[dict[str, Any]]:
+        client = self.factory("cognito-idp", str(root["region"]))
+        pools: list[dict[str, Any]] = []
+        token: str | None = None
+        try:
+            for _ in range(MAX_POOL_PAGES):
+                extra = {"NextToken": token} if token else {}
+                page = client.list_user_pools(MaxResults=POOL_PAGE_SIZE, **extra)
+                pools.extend(page.get("UserPools", []))
+                token = page.get("NextToken")
+                if not token:
+                    return pools
+        except (ClientError, BotoCoreError) as exc:
+            raise DeployError(f"cannot list the user pools: {error_label(exc)}") from exc
+        raise DeployError("cannot list the user pools: too many pages")
 
-    def verify_code(self, entry: dict[str, Any]) -> None:
-        """The deployed function CodeSha256 must equal the SHA-256 of the package that was
-        uploaded."""
-        bucket, _, key = self.code_uri[entry["unit"]].removeprefix("s3://").partition("/")
-        region = str(entry["region"])
+    # -- packaging ----------------------------------------------------------
+    def default_package(self) -> cfn_package.PackagedRoot:
+        """sam build and sam package to the add-on bucket (cfn_package); the bucket stays hidden."""
+        runner = self.runner
+        if self.profile:
+            profile = self.profile
+
+            def runner(command: list[str]) -> subprocess.CompletedProcess[str]:
+                return self.runner([*command, "--profile", profile])
+
+        packager = cfn_package.Packager(
+            self.env, self.factory, runner, self.environ, stacks_file=self.stacks_file
+        )
+        try:
+            return packager.package()
+        finally:
+            self.hidden_extra = packager.hidden
+
+    def verify_code(self, packaged: cfn_package.PackagedRoot, outputs: dict[str, str]) -> None:
+        """The deployed function CodeSha256 must equal the SHA-256 of the zip that was uploaded."""
+        child = packaged.children.get(BFF_STACK)
+        found = re.search(r"CodeUri:\s*(s3://\S+)", child.text) if child else None
+        if not found:
+            raise DeployError(f"the packaged {BFF_STACK} template has no S3 CodeUri")
+        bucket, _, key = found.group(1).removeprefix("s3://").partition("/")
+        root = self.entry_of(ROOT_UNIT)
+        region = str(root["region"])
+        function = outputs.get("BffFunctionName")
+        if not function:
+            raise DeployError("the root stack has no output BffFunctionName")
         try:
             body = self.factory("s3", region).get_object(Bucket=bucket, Key=key)["Body"].read()
-            function = self.outputs(entry)["FunctionName"]
             deployed = self.factory("lambda", region).get_function_configuration(
                 FunctionName=function
             )["CodeSha256"]
         except (ClientError, BotoCoreError, KeyError) as exc:
-            raise DeployError(f"cannot verify the function code: {type(exc).__name__}") from exc
+            raise DeployError(f"cannot verify the function code: {error_label(exc)}") from exc
         expected = base64.b64encode(hashlib.sha256(body).digest()).decode()
         if deployed != expected:
             raise DeployError(f"CodeSha256 of {function} does not match the uploaded package")
-        print(f"{entry['stack']}: CodeSha256 matches the uploaded package")
+        print(f"{root['stack']}: CodeSha256 matches the uploaded package")
 
     # -- waits --------------------------------------------------------------
+    def failed_events(self, entry: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+        """(stack, event) of the failed events of the stack and, for the root, its nested stacks."""
+        stacks = [str(entry["stack"])]
+        if entry["unit"] == ROOT_UNIT:
+            with contextlib.suppress(DeployError):
+                stacks += list(self.nested_stack_ids(entry).values())
+        found: list[tuple[str, dict[str, Any]]] = []
+        for stack in stacks:
+            try:
+                events = self.cfn(entry).describe_stack_events(StackName=stack)["StackEvents"]
+            except ClientError, BotoCoreError, KeyError:
+                continue
+            found += [
+                (stack, event)
+                for event in events[:40]
+                if str(event.get("ResourceStatus", "")).endswith("_FAILED")
+            ]
+        return found
+
     def print_failed_events(self, entry: dict[str, Any]) -> None:
-        try:
-            events = self.cfn(entry).describe_stack_events(StackName=entry["stack"])["StackEvents"]
-        except ClientError, BotoCoreError, KeyError:
-            return
-        for event in events[:40]:
-            if str(event.get("ResourceStatus", "")).endswith("_FAILED"):
-                reason = self.redact(str(event.get("ResourceStatusReason", "")))
-                print(f"  {event.get('LogicalResourceId')} {event['ResourceStatus']}: {reason}")
+        self.failure_reasons = []
+        for _, event in self.failed_events(entry):
+            reason = self.redact(str(event.get("ResourceStatusReason", "")))
+            self.failure_reasons.append(reason)
+            print(f"  {event.get('LogicalResourceId')} {event['ResourceStatus']}: {reason}")
 
     def wait_stack(self, entry: dict[str, Any], expected: tuple[str, ...], timeout: float) -> None:
         start = self.monotonic()
@@ -615,15 +662,24 @@ class Deployer:
         raise DeployError(f"timed out after {int(timeout // 60)} minutes waiting for stack {stack}")
 
     def discard_change_set(self, entry: dict[str, Any], name: str) -> None:
-        """Delete the change set, and the empty REVIEW_IN_PROGRESS shell a refused CREATE leaves
+        """Delete the change set, and the empty REVIEW_IN_PROGRESS shell a first create leaves
         behind."""
-        client = self.cfn(entry)
         try:
-            client.delete_change_set(StackName=entry["stack"], ChangeSetName=name)
-            if self.status(entry) == "REVIEW_IN_PROGRESS":
-                client.delete_stack(StackName=entry["stack"])
+            self.cfn(entry).delete_change_set(StackName=entry["stack"], ChangeSetName=name)
         except (ClientError, BotoCoreError) as exc:
             raise DeployError(f"cannot delete the change set {name}: {type(exc).__name__}") from exc
+        self.delete_review_shell(entry)
+
+    def delete_review_shell(self, entry: dict[str, Any]) -> None:
+        """Delete the stack only when it is the empty REVIEW_IN_PROGRESS shell (status checked)."""
+        if self.status(entry) != "REVIEW_IN_PROGRESS":
+            return
+        try:
+            self.cfn(entry).delete_stack(StackName=entry["stack"])
+        except (ClientError, BotoCoreError) as exc:
+            raise DeployError(
+                f"cannot delete the empty stack {entry['stack']}: {error_label(exc)}"
+            ) from exc
 
     def delete_stack(self, entry: dict[str, Any]) -> None:
         try:
@@ -631,6 +687,100 @@ class Deployer:
         except (ClientError, BotoCoreError) as exc:
             raise DeployError(f"cannot delete stack {entry['stack']}: {error_label(exc)}") from exc
         self.wait_stack(entry, ("DELETE_COMPLETE",), STACK_TIMEOUT_SECONDS)
+
+    # -- hardening, nested policies (prod) -----------------------------------
+    def apply_policy(self, client: Any, stack: str, policy: dict[str, Any]) -> None:
+        """Set a stack policy and read it back; a policy that is missing afterwards is an error."""
+        client.set_stack_policy(StackName=stack, StackPolicyBody=json.dumps(policy))
+        body = client.get_stack_policy(StackName=stack).get("StackPolicyBody")
+        if not body:
+            raise PolicyNotKeptError("the stack policy could not be read back")
+        try:
+            kept = json.loads(body)
+        except ValueError as exc:
+            raise DeployError("the stack policy read back is not JSON") from exc
+        if kept != policy:
+            raise DeployError("the stack policy read back differs from the one set")
+
+    def try_nested_policy(self, client: Any, logical: str, stack: str, name: str) -> str | None:
+        """Set a prod policy on a nested stack and read it back.
+
+        Returns None when it is in place, the reason when it is the definite refusal or the
+        policy reads back empty (AD-P1); every other error fails with a DeployError.
+        """
+        try:
+            self.apply_policy(client, stack, load_stack_policy(name, self.files))
+        except PolicyNotKeptError as exc:
+            return str(exc)
+        except ClientError as exc:
+            if is_nested_policy_refusal(exc):
+                return error_label(exc)
+            raise DeployError(f"{logical}: nested stack policy failed: {error_label(exc)}") from exc
+        except (BotoCoreError, DeployError) as exc:
+            raise DeployError(f"{logical}: nested stack policy failed: {reason_of(exc)}") from exc
+        return None
+
+    def harden_prod(self, root: dict[str, Any]) -> None:
+        """Root termination protection (L4), root policy (L2), nested policies (L3), read back.
+
+        A nested policy that CloudFormation definitely refuses, or that reads back empty, is a
+        warning: the accepted deviation AD-P1 applies (the change-set guard stays the protection of
+        those resources). Any other error fails the run.
+        """
+        client, stack = self.cfn(root), root["stack"]
+        try:
+            client.update_termination_protection(StackName=stack, EnableTerminationProtection=True)
+            self.apply_policy(client, stack, load_stack_policy(ROOT_POLICY_FILE, self.files))
+        except (ClientError, BotoCoreError, DeployError) as exc:
+            raise DeployError(f"cannot protect {stack}: {reason_of(exc)}") from exc
+        print(f"{stack}: termination protection on, stack policy attached and read back")
+        nested = self.nested_stack_ids(root)
+        for logical, name in NESTED_POLICY_FILES.items():
+            if logical not in nested:
+                raise DeployError(f"the root stack has no nested stack {logical}")
+            reason = self.try_nested_policy(client, logical, nested[logical], name)
+            if reason is None:
+                print(f"{logical}: nested stack policy attached and read back")
+            else:
+                print(
+                    f"::warning::{logical}: the nested stack policy was not applied "
+                    f"({reason}): AD-P1 applies, the change-set guard is the only "
+                    "protection of its resources"
+                )
+
+    def check_nested_policy(self) -> None:
+        """Dev rehearsal: the prod nested policies on the dev nested stacks, read back, then an
+        allow-all policy again (also when a policy was refused)."""
+        if self.env != "dev":
+            raise DeployError("check-nested-policy is only allowed in dev")
+        root = self.entry_of(ROOT_UNIT)
+        if self.status(root) not in OK_TO_DEPLOY:
+            raise DeployError(f"stack {root['stack']} does not exist or is not deployed")
+        nested = self.nested_stack_ids(root)
+        client = self.cfn(root)
+        for logical, name in NESTED_POLICY_FILES.items():
+            if logical not in nested:
+                raise DeployError(f"the root stack has no nested stack {logical}")
+            try:
+                reason = self.try_nested_policy(client, logical, nested[logical], name)
+                if reason is None:
+                    print(f"{logical}: the prod nested stack policy was set and read back")
+                else:
+                    print(
+                        f"::warning::{logical}: the prod nested stack policy was refused or not "
+                        f"kept ({reason}): AD-P1 applies"
+                    )
+            finally:
+                self.restore_policy(client, logical, nested[logical])
+
+    def restore_policy(self, client: Any, logical: str, stack: str) -> None:
+        try:
+            self.apply_policy(client, stack, ALLOW_ALL_POLICY)
+        except (ClientError, BotoCoreError, DeployError) as exc:
+            raise DeployError(
+                f"the allow-all policy of {logical} could not be restored ({reason_of(exc)}): "
+                "fix it by hand"
+            ) from exc
 
     # -- deploy -------------------------------------------------------------
     def check_status(self, entry: dict[str, Any], status: str | None, recover: bool) -> str | None:
@@ -641,6 +791,8 @@ class Deployer:
                 f"{entry['stack']}: ROLLBACK_COMPLETE, deleting this stack to create it again (dev)"
             )
             self.delete_stack(entry)
+            if self.env == "dev":
+                self.force_delete_secret()
             return None
         raise DeployError(
             f"stack {entry['stack']} is in {status}: investigate it (read-only) before deploying "
@@ -676,45 +828,72 @@ class Deployer:
                 f" {drift.get('StackResourceDriftStatus')}"
             )
 
-    def harden_prod(self, entry: dict[str, Any], policy: dict[str, Any]) -> None:
-        client, stack = self.cfn(entry), entry["stack"]
-        try:
-            client.update_termination_protection(StackName=stack, EnableTerminationProtection=True)
-            client.set_stack_policy(StackName=stack, StackPolicyBody=json.dumps(policy))
-        except (ClientError, BotoCoreError) as exc:
-            raise DeployError(f"cannot protect {stack}: {type(exc).__name__}") from exc
-        print(f"{stack}: termination protection on, stack policy attached")
-
-    def deploy_stack(
-        self,
-        entry: dict[str, Any],
-        config: dict[str, Any],
-        bucket: str | None,
-        recover: bool,
-        review_only: bool = False,
-    ) -> None:
-        stack, unit = entry["stack"], entry["unit"]
-        print(f"::group::{stack}")
-        status = self.check_status(entry, self.status(entry), recover)
-        if self.env == "prod" and status in OK_TO_DEPLOY:
-            self.drift_report(entry)
-        body = self.package_sam(entry, bucket) if entry["sam"] and bucket else None
-        if body is None:
-            body = self.files(REPO_ROOT / entry["template"])
-        if len(body.encode("utf-8")) > TEMPLATE_BODY_LIMIT:
-            raise DeployError(f"{entry['template']} is larger than {TEMPLATE_BODY_LIMIT} bytes")
-        parameters = self.stack_parameters(entry, config, review_only)
-        values = {p["ParameterKey"]: p["ParameterValue"] for p in parameters}
-        if unit == "frontend" and values["CertificateArn"] != REVIEW_PLACEHOLDER:
-            self.verify_certificate(
-                values["CertificateArn"], str(config["Parameters"]["DomainName"])
+    def check_modes(self, recover: bool, review_only: bool, evidence: bool) -> None:
+        if recover and self.env != "dev":
+            raise DeployError("--recover-rollback is only allowed in dev")
+        if recover and review_only:
+            raise DeployError("--recover-rollback cannot be combined with --review-only")
+        if evidence and self.env != "dev":
+            raise DeployError("--evidence is only allowed in dev")
+        if evidence and not review_only:
+            raise DeployError("--evidence needs --review-only")
+        if self.parameters_env != self.env and not review_only:
+            raise DeployError(
+                f"--parameters-env {self.parameters_env} with --env {self.env} needs --review-only"
             )
+
+    def deploy(
+        self, recover: bool = False, review_only: bool = False, evidence: bool = False
+    ) -> None:
+        self.check_modes(recover, review_only, evidence)
+        config = self.load_parameters()
+        self.check_variables()
+        self.domain = str(config["Parameters"]["DomainName"])
+        root = self.entry_of(ROOT_UNIT)
+        certificate_arn = self.placeholder_certificate() if evidence else self.check_certificate()
+        self.hidden_arns = (certificate_arn,)
+        status = self.check_status(root, self.status(root), recover)
+        if self.env == "prod" and status in OK_TO_DEPLOY:
+            self.drift_report(root)
+        self.check_orphan_pool(root, config, status)
+        try:
+            packaged = self.package()
+        except (cfn_package.PackageError, front_checks.FrontCheckError) as exc:
+            raise DeployError(self.redact(str(exc))) from exc
+        self.run_root_change_set(
+            root, config, status, certificate_arn, packaged, review_only, evidence
+        )
+        if review_only:
+            print("Review only: nothing was executed, all change sets were deleted.")
+            return
+        outputs = self.outputs(root)
+        if self.env == "prod":
+            self.harden_prod(root)
+        self.verify_code(packaged, outputs)
+        self.publish_alias(outputs)
+        self.print_summary(outputs)
+
+    def run_root_change_set(
+        self,
+        root: dict[str, Any],
+        config: dict[str, Any],
+        status: str | None,
+        certificate_arn: str,
+        packaged: cfn_package.PackagedRoot,
+        review_only: bool,
+        evidence: bool,
+    ) -> None:
+        stack = root["stack"]
+        body = self.files(packaged.path)
+        if len(body.encode("utf-8")) > TEMPLATE_BODY_LIMIT:
+            raise DeployError(f"the packaged root is larger than {TEMPLATE_BODY_LIMIT} bytes")
+        parameters = self.root_parameters(config, certificate_arn)
         run_id = self.environ.get("GITHUB_RUN_ID", str(int(time.time())))
         attempt = self.environ.get("GITHUB_RUN_ATTEMPT", "1")
-        name = re.sub(r"[^A-Za-z0-9-]", "-", f"iac-{run_id}-{attempt}-{unit}")[:128]
+        name = re.sub(r"[^A-Za-z0-9-]", "-", f"iac-{run_id}-{attempt}-root")[:128]
         kind = "CREATE" if status in (None, "REVIEW_IN_PROGRESS") else "UPDATE"
         try:
-            created = self.cfn(entry).create_change_set(
+            created = self.cfn(root).create_change_set(
                 StackName=stack,
                 ChangeSetName=name,
                 ChangeSetType=kind,
@@ -722,104 +901,191 @@ class Deployer:
                 Parameters=parameters,
                 Tags=[{"Key": k, "Value": str(v)} for k, v in config["Tags"].items()],
                 Capabilities=CAPABILITIES,
+                IncludeNestedStacks=True,
             )
         except (ClientError, BotoCoreError) as exc:
             raise DeployError(
                 f"cannot create the change set of {stack}: {self.redact(str(exc))[:500]}"
             ) from exc
         try:
-            page = self.wait_change_set(entry, name)
+            page = self.wait_change_set(root, name)
         except DeployError:
-            if review_only:
-                self.discard_change_set(entry, name)
+            self.discard_change_set(root, name)
             raise
         if page is None:
-            self.discard_change_set(entry, name)
+            self.discard_change_set(root, name)
             print(f"{stack}: no changes")
-        elif review_only:
-            self.guard_change_set(entry, name, page)
-            self.discard_change_set(entry, name)
+            return
+        evidence_met = self.review_change_set(root, name, page, packaged, evidence)
+        if review_only:
+            self.discard_change_set(root, name)
             print(f"{stack}: reviewed, change set deleted, nothing executed")
-        else:
-            self.execute_if_safe(entry, name, page, kind, str(created.get("Id") or name))
-        if not review_only:
-            if self.env == "prod":
-                self.harden_prod(entry, load_stack_policy())
-            if entry["sam"]:
-                self.verify_code(entry)
-        print("::endgroup::")
+            if not evidence_met:
+                raise DeployError(
+                    "OD10-1 evidence not met: the SAM transform in a nested change set did not "
+                    "produce the expected result; use the pre-approved fallback B (plain "
+                    "CloudFormation child)"
+                )
+            return
+        self.execute(root, str(created.get("Id") or name), kind)
 
-    def guard_change_set(self, entry: dict[str, Any], name: str, page: dict[str, Any]) -> None:
-        """Print the changes and apply the guard; a refused change set is printed in full and
-        deleted."""
-        stack = entry["stack"]
-        for change in page["Changes"]:
+    def review_change_set(
+        self,
+        root: dict[str, Any],
+        name: str,
+        page: dict[str, Any],
+        packaged: cfn_package.PackagedRoot,
+        evidence: bool,
+    ) -> bool:
+        """Optional evidence, the nested-aware guard, then template integrity.
+
+        The guard runs before the integrity check because it waits for every nested change set to
+        be CREATE_COMPLETE; GetTemplate on a nested change set is never issued before that. Both
+        must pass before anything is executed. A refusal has already deleted the root change set;
+        the empty root a first create leaves is deleted here. Returns whether the OD10-1 evidence
+        was met (True when not asked for).
+        """
+        cfn, stack = self.cfn(root), root["stack"]
+        try:
+            met = (
+                self.evidence_status(cfn, stack, name, page, list(packaged.children))
+                if evidence
+                else True
+            )
+            changes = cfn_guard.check_root_change_set(cfn, stack, name, self.sleep)
+            cfn_package.verify_integrity(cfn, stack, name, packaged.children, self.sleep)
+            if evidence:
+                met = self.evidence_types(cfn, stack, name) and met
+        except cfn_guard.GuardRefusedError as exc:
+            for violation in exc.violations:
+                print(f"::error::Change set guard: {stack}: {self.redact(violation)}")
+            self.delete_review_shell(root)
+            raise DeployError(
+                f"the change set guard refused {stack}; the change set was deleted"
+            ) from exc
+        except cfn_package.PackageError as exc:
+            self.delete_review_shell(root)
+            raise DeployError(self.redact(str(exc))) from exc
+        for change in changes:
             detail = change.get("ResourceChange", {})
             print(
                 f"  {str(detail.get('Action')):<7} {str(detail.get('ResourceType')):<45}"
                 f" {detail.get('LogicalResourceId')} replacement={detail.get('Replacement', '-')}"
             )
-        violations = guard_changes(page["Changes"])
-        if violations:
-            print(f"Change set {name} of {stack} in full:")
-            print(self.redact(json.dumps(page["Changes"], indent=2, default=str)))
-            for violation in violations:
-                print(f"::error::Change set guard: {stack}: {violation}")
-            self.discard_change_set(entry, name)
-            raise DeployError(f"the change set guard refused {stack}; the change set was deleted")
+        return met
 
-    def execute_if_safe(
-        self, entry: dict[str, Any], name: str, page: dict[str, Any], kind: str, ref: str
-    ) -> None:
-        stack = entry["stack"]
-        self.guard_change_set(entry, name, page)
+    def nested_status(self, cfn: Any, nested_id: str) -> tuple[str, str]:
+        """Status and reason of a nested change set, waiting (bounded) while it is pending."""
+        waited = 0
+        while True:
+            described = cfn.describe_change_set(ChangeSetName=nested_id)
+            status = str(described.get("Status"))
+            if status not in cfn_guard.PENDING or waited >= cfn_guard.TIMEOUT_SECONDS:
+                return status, str(described.get("StatusReason") or "")
+            self.sleep(cfn_guard.POLL_SECONDS)
+            waited += cfn_guard.POLL_SECONDS
+
+    def evidence_status(
+        self, cfn: Any, stack: str, name: str, page: dict[str, Any], expected: list[str]
+    ) -> bool:
+        """OD10-1 evidence, part 1 (before the guard, which may delete the change set): the root
+        change set status and the status and reason of every nested change set. Met when the
+        AuthBffStack change set is CREATE_COMPLETE."""
+        print("OD10-1 evidence (review only, nothing is executed):")
+        print(f"  root change set status: {page.get('Status')}")
         try:
-            self.cfn(entry).execute_change_set(ChangeSetName=ref)
+            listed = {
+                str(change["ResourceChange"].get("LogicalResourceId")): change[
+                    "ResourceChange"
+                ].get("ChangeSetId")
+                for change in cfn_guard.describe_all(cfn, name, stack)
+                if change.get("ResourceChange", {}).get("ResourceType") == cfn_guard.STACK_TYPE
+            }
+            statuses: dict[str, str] = {}
+            for logical in sorted({*expected, *listed}):
+                nested_id = listed.get(logical)
+                if not nested_id:
+                    print(f"  {logical} change set: not listed in the root change set")
+                    continue
+                statuses[logical], reason = self.nested_status(cfn, str(nested_id))
+                print(
+                    f"  {logical} change set status: {statuses[logical]}"
+                    + (f" ({reason})" if reason else "")
+                )
+        except (ClientError, BotoCoreError, cfn_guard.GuardRefusedError) as exc:
+            print(f"  the nested change sets could not be read: {error_label(exc)}")
+            return False
+        return statuses.get(BFF_STACK) == "CREATE_COMPLETE"
+
+    def evidence_types(self, cfn: Any, stack: str, name: str) -> bool:
+        """OD10-1 evidence, part 2 (after the guard): the processed template of AuthBffStack holds
+        a Lambda function, and the nested templates passed the integrity check."""
+        try:
+            types = cfn_package.processed_resource_types(cfn, stack, name)
+        except cfn_package.PackageError as exc:
+            print(f"  the processed {BFF_STACK} template could not be read: {exc}")
+            return False
+        print(f"  processed resource types of {BFF_STACK}: {', '.join(types)}")
+        print("  integrity: ok (every nested template equals the uploaded one)")
+        return "AWS::Lambda::Function" in types
+
+    def execute(self, root: dict[str, Any], ref: str, kind: str) -> None:
+        """Execute the (already guarded) root change set only and wait for it."""
+        stack = root["stack"]
+        try:
+            self.cfn(root).execute_change_set(ChangeSetName=ref)
         except (ClientError, BotoCoreError) as exc:
             raise DeployError(
                 f"cannot execute the change set of {stack}: {type(exc).__name__}"
             ) from exc
-        timeout = CERT_TIMEOUT_SECONDS if entry["unit"] == "cert" else STACK_TIMEOUT_SECONDS
-        self.wait_execution(entry, ref, timeout, kind)
-        self.wait_stack(entry, ("CREATE_COMPLETE", "UPDATE_COMPLETE"), timeout)
+        try:
+            self.wait_execution(root, ref, STACK_TIMEOUT_SECONDS, kind)
+            self.wait_stack(root, ("CREATE_COMPLETE", "UPDATE_COMPLETE"), STACK_TIMEOUT_SECONDS)
+        except DeployError as exc:
+            if any(CNAME_MARKER in reason for reason in self.failure_reasons):
+                raise DeployError(
+                    f"the CloudFront alias {self.domain} is already used by another distribution "
+                    f"({CNAME_MARKER}, dependency D4): release the alias in the old environment, "
+                    f"then run Deploy {self.env.upper()} again"
+                ) from exc
+            raise
         print(f"{stack}: {kind.lower()} complete")
 
-    def deploy(self, recover: bool = False, review_only: bool = False) -> None:
-        if recover and self.env != "dev":
-            raise DeployError("--recover-rollback is only allowed in dev")
-        if recover and review_only:
-            raise DeployError("--recover-rollback cannot be combined with --review-only")
-        if self.parameters_env != self.env and not review_only:
-            raise DeployError(
-                f"--parameters-env {self.parameters_env} with --env {self.env} needs --review-only"
-            )
-        config = self.load_parameters()
-        self.check_variables()
-        self.check_hosted_zone(config)
-        sam_entries = [e for e in self.entries if e["sam"]]
-        bucket = self.artifacts_bucket(sam_entries[0]) if sam_entries else None
-        for entry in self.entries:
-            self.deploy_stack(entry, config, bucket, recover, review_only)
-        if review_only:
-            print("Review only: nothing was executed, all change sets were deleted.")
-        else:
-            self.print_summary()
+    def publish_alias(self, outputs: dict[str, str]) -> None:
+        """Publish the alias kind of the DNS contract from the root output (after success only)."""
+        domain = outputs.get("DistributionDomainName")
+        if not domain:
+            raise DeployError("the root stack has no output DistributionDomainName")
+        argv = ["publish", "--env", self.env, "--kind", "alias", "--distribution-domain", domain]
+        for option, variable in (
+            ("--summary", "GITHUB_STEP_SUMMARY"),
+            ("--artifact", "CONTRACT_DOCUMENT"),
+        ):
+            if self.environ.get(variable):
+                argv += [option, self.environ[variable]]
+        if contract_publisher.main(argv, self.factory) != 0:
+            raise DeployError("the alias contract could not be published (see the message above)")
 
-    def print_summary(self) -> None:
-        auth = self.outputs(self.entry_of("auth"))
-        if "PublicAppClientId" not in auth:
-            raise DeployError("the auth stack has no output PublicAppClientId")
+    def print_summary(self, outputs: dict[str, str]) -> None:
+        """Identifiers only: no secret, no ARN, no bucket name. The Cognito names come last."""
+        lines: list[str] = []
+        for label, key in (*EXTRA_SUMMARY_OUTPUTS, *SUMMARY_OUTPUTS):
+            value = outputs.get(key)
+            if not value:
+                raise DeployError(f"the root stack has no output {key}")
+            if "arn:" in value:
+                raise DeployError(f"the root output {key} holds an ARN: it is not printed")
+            lines.append(f"{label}={value}")
         print("Deploy summary (identifiers only, no secret values):")
-        print(f"COGNITO_USER_POOL_ID={auth['UserPoolId']}")
-        print(f"COGNITO_APP_CLIENT_ID={auth['AppClientId']}")
-        print(f"COGNITO_PUBLIC_APP_CLIENT_ID={auth['PublicAppClientId']}")
+        for line in lines:
+            print(line)
 
     # -- destroy (dev only) -------------------------------------------------
     def empty_bucket(self, bucket: str) -> int:
         """Delete every object version and delete marker of the web bucket (dev only)."""
         if self.env != "dev":
             raise DeployError("buckets are emptied only in dev")
-        s3 = self.factory("s3", str(self.entry_of("frontend")["region"]))
+        s3 = self.factory("s3", str(self.entry_of(ROOT_UNIT)["region"]))
         removed = 0
         while True:
             try:
@@ -844,10 +1110,10 @@ class Deployer:
                 )
             removed += len(objects)
 
-    def user_count(self, auth: dict[str, Any]) -> str:
+    def user_count(self, root: dict[str, Any]) -> str:
         try:
-            pool = self.outputs(auth)["UserPoolId"]
-            users = self.factory("cognito-idp", str(auth["region"])).describe_user_pool(
+            pool = self.outputs(root)["UserPoolId"]
+            users = self.factory("cognito-idp", str(root["region"])).describe_user_pool(
                 UserPoolId=pool
             )["UserPool"]["EstimatedNumberOfUsers"]
         except DeployError, ClientError, BotoCoreError, KeyError:
@@ -861,7 +1127,7 @@ class Deployer:
     def force_delete_secret(self) -> None:
         """A secret left pending deletion keeps its name for days: delete it now so it can be
         recreated."""
-        region = str(self.entry_of("auth")["region"])
+        region = str(self.entry_of(ROOT_UNIT)["region"])
         client = self.factory("secretsmanager", region)
         name = self.secret_name()
         try:
@@ -875,64 +1141,95 @@ class Deployer:
             if error_code(exc) != "ResourceNotFoundException":
                 raise DeployError(f"cannot handle the client secret: {error_code(exc)}") from exc
 
+    def contract_store(self) -> contract_publisher.GuardedStore:
+        region = contract_publisher.SSM_REGION
+        return contract_publisher.GuardedStore(
+            contract_publisher.SsmStore(self.factory("ssm", region)), self.env
+        )
+
+    def contract_names(self) -> list[str]:
+        try:
+            return sorted(self.contract_store().read())
+        except contract_publisher.PublishError as exc:
+            raise DeployError(f"cannot read the DNS contract parameters: {exc}") from exc
+
+    def delete_contract(self) -> None:
+        """Delete the webpage sub-path of the DNS contract (dev only), after everything else."""
+        argv = ["delete-all", "--env", self.env]
+        if contract_publisher.main(argv, self.factory) != 0:
+            raise DeployError(
+                "the DNS contract parameters could not be deleted (see the message above)"
+            )
+
     def destroy_stack(self, entry: dict[str, Any]) -> None:
         stack, client = entry["stack"], self.cfn(entry)
         print(f"::group::Delete {stack}")
         described = self.describe(entry)
-        try:
-            if described and described.get("EnableTerminationProtection"):
+        if described and described.get("EnableTerminationProtection"):
+            try:
                 client.update_termination_protection(
                     StackName=stack, EnableTerminationProtection=False
                 )
-                print("Termination protection turned off (dev)")
-            resources = client.list_stack_resources(StackName=stack)["StackResourceSummaries"]
-        except (ClientError, BotoCoreError, KeyError) as exc:
-            raise DeployError(
-                f"cannot prepare the deletion of {stack}: {error_label(exc)}"
-            ) from exc
-        for item in resources:
-            physical = item.get("PhysicalResourceId")
-            if item["ResourceType"] == "AWS::S3::Bucket" and physical:
-                print(f"Emptied a web bucket: {self.empty_bucket(physical)} versions removed")
+            except (ClientError, BotoCoreError) as exc:
+                raise DeployError(
+                    f"cannot prepare the deletion of {stack}: {error_label(exc)}"
+                ) from exc
+            print("Termination protection turned off (dev)")
         self.delete_stack(entry)
         print(f"{stack}: deleted")
         print("::endgroup::")
+
+    def empty_web_bucket(self, root: dict[str, Any]) -> None:
+        bucket = self.outputs(root).get("WebBucketName")
+        if bucket:
+            print(f"Emptied the web bucket: {self.empty_bucket(bucket)} versions removed")
+        else:
+            print("The root stack has no WebBucketName output: the web bucket was not emptied")
 
     def destroy(self, mode: str) -> None:
         if self.env != "dev":
             raise DeployError("destroy is only supported for dev")
         self.load_parameters()
+        root, cert = self.entry_of(ROOT_UNIT), self.entry_of(CERT_UNIT)
         present = [
-            (entry, status)
-            for entry in reversed(self.entries)
-            if (status := self.status(entry)) is not None
+            (entry, status) for entry in (root, cert) if (status := self.status(entry)) is not None
         ]
         for entry, status in present:
             if status.endswith("_IN_PROGRESS"):
                 raise DeployError(
                     f"stack {entry['stack']} is {status}: wait for it before destroying"
                 )
-        print(
-            f"Destroy DEV with CloudFormation: {len(present)} stacks present (reverse deploy order)"
-        )
+        print(f"Destroy DEV with CloudFormation: {len(present)} stacks present")
         for entry, status in present:
             print(f"- {entry['stack']} ({status})")
-        auth = self.entry_of("auth")
-        if any(entry is auth for entry, _ in present):
+        has_root = any(entry is root for entry, _ in present)
+        if has_root:
+            for logical in sorted(self.nested_stack_ids(root)):
+                print(f"- nested stack {logical} (deleted with the root stack)")
             print(
-                f"Cognito users in the pool: {self.user_count(auth)} (all are deleted with the "
+                f"Cognito users in the pool: {self.user_count(root)} (all are deleted with the "
                 "pool)"
             )
+        names = self.contract_names()
+        print(f"DNS contract parameters to delete last: {len(names)}")
+        for name in names:
+            print(f"- {name}")
         if mode != "destroy":
             print("Nothing was deleted (mode plan).")
             return
-        for entry, _ in present:
-            self.destroy_stack(entry)
+        if has_root:
+            self.empty_web_bucket(root)
+            self.destroy_stack(root)
+        if any(entry is cert for entry, _ in present):
+            self.destroy_stack(cert)
         self.force_delete_secret()
+        self.delete_contract()
 
 
 def command_deploy(deployer: Deployer, args: argparse.Namespace) -> int:
-    deployer.deploy(recover=args.recover_rollback, review_only=args.review_only)
+    deployer.deploy(
+        recover=args.recover_rollback, review_only=args.review_only, evidence=args.evidence
+    )
     return 0
 
 
@@ -946,6 +1243,11 @@ def command_output(deployer: Deployer, args: argparse.Namespace) -> int:
     return 0
 
 
+def command_check_nested_policy(deployer: Deployer, args: argparse.Namespace) -> int:
+    deployer.check_nested_policy()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="CloudFormation deploy and destroy driver")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -953,6 +1255,7 @@ def build_parser() -> argparse.ArgumentParser:
     deploy.add_argument("--env", required=True, choices=ENVIRONMENTS)
     deploy.add_argument("--recover-rollback", action="store_true")
     deploy.add_argument("--review-only", action="store_true")
+    deploy.add_argument("--evidence", action="store_true")
     deploy.add_argument("--parameters-env", choices=ENVIRONMENTS, default=None)
     deploy.set_defaults(handler=command_deploy)
     destroy = sub.add_parser("destroy")
@@ -961,10 +1264,13 @@ def build_parser() -> argparse.ArgumentParser:
     destroy.set_defaults(handler=command_destroy)
     output = sub.add_parser("output")
     output.add_argument("--env", required=True, choices=ENVIRONMENTS)
-    output.add_argument("--unit", required=True)
+    output.add_argument("--unit", choices=[ROOT_UNIT, CERT_UNIT], default=ROOT_UNIT)
     output.add_argument("--key", required=True)
     output.set_defaults(handler=command_output)
-    for command in (deploy, destroy, output):
+    nested = sub.add_parser("check-nested-policy")
+    nested.add_argument("--env", required=True, choices=["dev"])
+    nested.set_defaults(handler=command_check_nested_policy)
+    for command in (deploy, destroy, output, nested):
         command.add_argument("--profile", default=None, help="AWS profile (local runs only)")
     return parser
 
@@ -977,6 +1283,7 @@ def main(
     files: FileReader = read_utf8,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
+    package: Packaging | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
     hidden = hidden_values(os.environ if environ is None else environ)
@@ -991,6 +1298,7 @@ def main(
             monotonic=monotonic,
             profile=args.profile,
             parameters_env=getattr(args, "parameters_env", None),
+            package=package,
         )
         return int(args.handler(deployer, args))
     except DeployError as exc:

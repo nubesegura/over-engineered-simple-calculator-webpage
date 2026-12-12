@@ -19,20 +19,31 @@ CI_JOBS = (
     ("scr", "ci_scr"),
 )
 CI_IDS = [i for i, _ in CI_JOBS]
-GATE_NOTE = "Skipped: on a push the deploy job runs only when the repository variable DEPLOY_ON_PUSH is 'true' (if: workflow_dispatch or DEPLOY_ON_PUSH == 'true')."
+GATE_NOTE = "Skipped: on a push both jobs of the entry workflow (ci and deploy) run only when the repository variable DEPLOY_ON_PUSH is 'true' (if: workflow_dispatch or DEPLOY_ON_PUSH == 'true')."
 PUSH_OFF = "DEPLOY_ON_PUSH (repository variable) = false, as today"
 PUSH_ON = "DEPLOY_ON_PUSH (repository variable) = true"
 APPROVAL = "Required reviewers of the prod GitHub environment, only if they are configured (deploy-prod.yml: none today)"
+STOPPED = "Not run: an earlier step of the same job failed."
+CFN_IN = "IAC_TOOL ({env} environment) unset = cloudformation"
 
 
 def ci(
-    via: str, fail: str | None = None, at: int | None = None, note: str | None = None
+    via: str,
+    fail: str | None = None,
+    at: int | None = None,
+    note: str | None = None,
+    gate: bool = False,
 ) -> list[dict[str, Any]]:
-    """The six CI jobs, in parallel (no needs between them): a failure in one does not stop the others."""
+    """The six CI jobs, in parallel (no needs between them): a failure in one does not stop the others.
+
+    gate = a push while DEPLOY_ON_PUSH is not 'true': the if of the ci job is false and nothing runs.
+    """
     out: list[dict[str, Any]] = []
     for lane, (i, s) in enumerate(CI_JOBS):
         d: dict[str, Any] = {"id": i, "stage": s, "lane": lane, "via": via}
-        if i == fail:
+        if gate:
+            d.update(outcome="skipped", note=GATE_NOTE)
+        elif i == fail:
             d.update(outcome="failed", failAt=at, note=note)
         out.append(d)
     return out
@@ -40,7 +51,6 @@ def ci(
 
 def dep(
     via: str,
-    tool: str = "cloudformation",
     part: str | None = None,
     at: int | None = None,
     note: str | None = None,
@@ -48,19 +58,17 @@ def dep(
     notes: dict[str, str] | None = None,
     approval: bool = False,
     gate: bool = False,
+    prod: bool = False,
+    review: bool = False,
 ) -> list[dict[str, Any]]:
     """The three parts of the deploy job of deploy.yml, after every CI job. part/at = where it fails.
 
-    gate = a push while DEPLOY_ON_PUSH is not 'true': the if of the deploy job is false and nothing of it runs.
+    review = mode review-only or evidence (dev): the change set is guarded, never executed.
     """
     out: list[dict[str, Any]] = []
     prev = list(CI_IDS)
     dead = blocked or gate
-    skips = {
-        "guard": [5] if tool == "terraform" else [],
-        "iac": [3] if tool == "terraform" else [0, 1, 2],
-        "web": [],
-    }
+    skips = {"guard": [], "iac": [5, 6, 7] if review else [] if prod else [6], "web": []}
     for n in ("guard", "iac", "web"):
         d: dict[str, Any] = {"id": "d" + n, "stage": "d_" + n, "lane": 0, "after": prev, "via": via}
         if skips[n]:
@@ -71,24 +79,16 @@ def dep(
             d["note"] = notes[n]
         if dead:
             d["outcome"] = "skipped"
-            d["note"] = (
-                GATE_NOTE
-                if gate
-                else "Skipped: a CI job failed."
-                if blocked
-                else "Not reached: the job stopped earlier."
-            )
+            d["note"] = GATE_NOTE if gate else "Skipped: a CI job failed." if blocked else STOPPED
             d.pop("skip", None)
         elif part == n:
             d.update(outcome="failed", failAt=at, note=note)
+            d.pop("skip", None)
             dead = True
+        elif n == "web" and review:
+            d.update(outcome="skipped", note="Skipped: every step needs mode deploy.")
         out.append(d)
         prev = [d["id"]]
-    if not blocked and part:
-        # The three parts are one job: after a failed step nothing else of the job runs.
-        for d in out:
-            if d.get("note") == "Not reached: the job stopped earlier.":
-                d["note"] = "Not run: an earlier step of the same job failed."
     return out
 
 
@@ -164,6 +164,13 @@ c(
     ci("ci.yml", "iac", 3, "The tag check exits 1 and names the missing tag."),
 )
 c(
+    "ci-r53",
+    "Route 53 reference added",
+    "A template, module, environment file, workflow, action or script would create or call Route 53. Only the DNS repository changes DNS.",
+    "Red; the script prints every matching file and line.",
+    ci("ci.yml", "iac", 5, "no_route53.sh exits 1 and lists the lines."),
+)
+c(
     "ci-tfv",
     "Terraform module invalid",
     "A module under modules/ no longer validates.",
@@ -173,7 +180,7 @@ c(
 c(
     "ci-cfn",
     "Template breaks a rule",
-    "A template under templates/ breaks a cfn-lint rule (checkov and sam validate fail the same way).",
+    "A template under templates/ breaks a cfn-lint rule (sam validate, sam build of the root and checkov fail the same way).",
     "Red; the other jobs still finish.",
     ci("ci.yml", "cfn", 2, "cfn-lint reports an error."),
 )
@@ -183,6 +190,117 @@ c(
     "A test in scripts/tests fails, or the coverage of scripts/ drops under 85 percent.",
     "Red; the other jobs still finish.",
     ci("ci.yml", "scr", 4, "pytest scripts/tests fails."),
+)
+
+
+# ---------------------------------------------------------------------------------------------- Certificate
+def cv(
+    id: str,
+    title: str,
+    desc: str,
+    res: str,
+    env: str = "dev",
+    fail: tuple[str, int, str] | None = None,
+    notes: dict[str, str] | None = None,
+    inputs: list[str] | None = None,
+    off: bool = False,
+    ref: str | None = None,
+) -> None:
+    """One run of Certificate DEV or PROD: the two parts of the certificate job."""
+    entry = f"certificate-{env}.yml"
+    st: list[dict[str, Any]] = []
+    prev: list[str] = []
+    dead = False
+    for n, s, skip in (("guard", "c_guard", []), ("cert", "c_cert", [3] if env == "dev" else [])):
+        d: dict[str, Any] = {"id": "c" + n, "stage": s, "lane": 0, "via": entry}
+        if prev:
+            d["after"] = prev
+        if off:
+            d.update(
+                outcome="skipped",
+                note="Skipped: the repository variable RUN_CI_ON_GITHUB is 'false'.",
+            )
+        elif dead:
+            d.update(outcome="skipped", note=STOPPED)
+        else:
+            if skip:
+                d["skip"] = skip
+            if notes and n in notes:
+                d["note"] = notes[n]
+            if fail and fail[0] == n:
+                d.update(outcome="failed", failAt=fail[1], note=fail[2])
+                d.pop("skip", None)
+                dead = True
+        st.append(d)
+        prev = [d["id"]]
+    add(
+        id,
+        "Certificate",
+        title,
+        desc,
+        res,
+        "manual",
+        f"Run Certificate {env.upper()}",
+        ref or ("develop" if env == "dev" else "main"),
+        inputs or [CFN_IN.format(env=env)],
+        entry,
+        st,
+    )
+
+
+cv(
+    "cert-first",
+    "First run: record published",
+    "Certificate DEV on develop, before the certificate exists. The stack is created and the validation record is published to the DNS contract, but nobody has applied it to DNS yet.",
+    "Red on purpose after a 2-minute wait: apply the DNS repository, then run the workflow again. The contract document is uploaded anyway.",
+    fail=("cert", 2, "The validation record does not resolve in public DNS yet."),
+)
+cv(
+    "cert-second",
+    "Second run: ISSUED",
+    "Certificate DEV again, after the DNS repository applied the validation record. The stack is still in progress, so the runner resumes without a new change set.",
+    "Green: ACM issued the certificate within the wait. Deploy DEV can run now.",
+    notes={
+        "cert": "The stack is resumed (CREATE_IN_PROGRESS); the contract is published again, unchanged."
+    },
+)
+cv(
+    "cert-prod",
+    "Certificate PROD, ISSUED",
+    "Certificate PROD on main, after the DNS repository applied the prod validation record.",
+    "Green, with termination protection and the stack policy on the prod certificate stack.",
+    env="prod",
+)
+cv(
+    "cert-wait",
+    "ACM does not issue in time",
+    "The record resolves in public DNS, but ACM has not issued the certificate before the deadline (credential time limit or CERT_WAIT_MINUTES).",
+    "Red; run the workflow again later. Deduced from scripts/cert_stack.py, not observed.",
+    fail=("cert", 2, "The deadline passed while the certificate was PENDING_VALIDATION."),
+)
+cv(
+    "cert-tf",
+    "IAC_TOOL = terraform",
+    "The environment variable IAC_TOOL is terraform (or any value but cloudformation).",
+    "Red at the first step, before any credential or AWS call: this spec deploys with CloudFormation only.",
+    fail=("guard", 0, "IAC_TOOL=terraform is not supported by this workflow (spec 010)."),
+    inputs=["IAC_TOOL (dev environment) = terraform"],
+)
+cv(
+    "cert-branch",
+    "Run from another branch",
+    "Certificate DEV started from a branch other than develop.",
+    "Red in the front checks, before the AWS login.",
+    fail=("guard", 3, "The branch check of the front-checks action refuses the pair."),
+    ref="any branch but develop",
+)
+cv(
+    "cert-off",
+    "GitHub runs switched off",
+    "The owner set the repository variable RUN_CI_ON_GITHUB to 'false' (runs happen locally).",
+    "No job runs.",
+    off=True,
+    inputs=["RUN_CI_ON_GITHUB (repository variable) = false"],
 )
 
 
@@ -206,7 +324,7 @@ def dv(
         "manual" if manual else "push",
         "Run Deploy DEV" if manual else "Push to develop",
         ref,
-        inputs or ["IAC_TOOL (dev environment) unset = cloudformation"],
+        inputs or ["mode = deploy", CFN_IN.format(env="dev")],
         "deploy-dev.yml",
         st,
     )
@@ -215,10 +333,10 @@ def dv(
 DEV = "deploy-dev.yml"
 dv(
     "dev-push",
-    "Push to develop, CI only",
+    "Push to develop, no job",
     "Every push to develop (a merged pull request included) while DEPLOY_ON_PUSH is not 'true', which is the case today.",
-    "CI green; the deploy job is skipped by its if, so AWS is not touched. Run Deploy DEV by hand to deploy.",
-    ci(DEV) + dep(DEV, gate=True),
+    "No job runs, not even CI (the pull request already ran it); AWS is not touched. Run Deploy DEV by hand to deploy.",
+    ci(DEV, gate=True) + dep(DEV, gate=True),
     manual=False,
     inputs=[PUSH_OFF],
 )
@@ -229,33 +347,55 @@ dv(
     "Same as a manual run: dev updated, page published, smoke tests green.",
     ci(DEV) + dep(DEV),
     manual=False,
-    inputs=[PUSH_ON, "IAC_TOOL (dev environment) unset = cloudformation"],
+    inputs=[PUSH_ON, CFN_IN.format(env="dev")],
 )
 dv(
     "dev-manual",
-    "Manual run, CloudFormation",
-    "Run workflow on develop (no inputs). A manual run always deploys, whatever DEPLOY_ON_PUSH says. dev is owned by CloudFormation, the default tool.",
-    "dev updated: four stacks, the page uploaded and invalidated, both smoke tests green. The job summary holds the Cognito hand-off values.",
+    "Manual run, deploy",
+    "Run workflow on develop, mode deploy. The certificate of dev is ISSUED (Certificate DEV ran green) and dev is free or owned by CloudFormation.",
+    "dev updated: root stack with its nested stacks, alias contract published for the DNS repository, page uploaded and invalidated, both smoke tests green. The job summary holds the contract table and the Cognito hand-off values.",
     ci(DEV)
     + dep(
         DEV,
         notes={
-            "iac": "Change sets with only additions or in-place changes are executed; a stack without changes is left alone."
+            "iac": "A change set with only additions or in-place changes is executed; a root without changes is left alone."
         },
     ),
 )
 dv(
-    "dev-tf",
-    "Manual run, Terraform",
-    "IAC_TOOL = terraform in the dev environment, and dev is free or owned by Terraform.",
-    "dev updated by Terragrunt (plan, then apply of the three units); page published, smoke tests green.",
+    "dev-review",
+    "Manual run, review-only",
+    "Run workflow on develop with mode review-only (or evidence, which also prints the OD10-1 evidence with a placeholder certificate ARN).",
+    "Green when the guard accepts: the root change set is shown and deleted, nothing is executed, no contract is published and no page is built.",
+    ci(DEV) + dep(DEV, review=True),
+    inputs=["mode = review-only or evidence", CFN_IN.format(env="dev")],
+)
+dv(
+    "dev-cert",
+    "Certificate not issued",
+    "Deploy DEV before Certificate DEV ran green: the certificate stack is missing, or its certificate is not ISSUED or not for the web domain.",
+    "Red before any change set; run Certificate DEV and the DNS repository first.",
     ci(DEV)
     + dep(
         DEV,
-        tool="terraform",
-        notes={"iac": "The apply plans again: the plan shown before is not a saved plan."},
+        part="iac",
+        at=0,
+        note="The fail-fast certificate check of cfn_deploy.py stops the run.",
     ),
-    inputs=["IAC_TOOL = terraform"],
+)
+dv(
+    "dev-tf",
+    "IAC_TOOL = terraform",
+    "IAC_TOOL is terraform in the dev environment (or any value but cloudformation).",
+    "Red at the first step, before any credential or AWS call: Terraform is only validated offline in CI.",
+    ci(DEV)
+    + dep(
+        DEV,
+        part="guard",
+        at=0,
+        note="IAC_TOOL=terraform is not supported by this workflow (spec 010).",
+    ),
+    inputs=["IAC_TOOL (dev environment) = terraform"],
 )
 dv(
     "dev-ci",
@@ -269,25 +409,21 @@ dv(
     "Manual run from another branch",
     "Deploy DEV is started by hand from a feature branch. CI runs on that branch first.",
     "Red before any AWS call: dev deploys only from develop.",
-    ci(DEV) + dep(DEV, part="guard", at=2, note="refs/heads/<branch> cannot deploy dev."),
-    manual=True,
-    ref="any branch but develop",
-)
-dv(
-    "dev-tool",
-    "Unknown IAC_TOOL value",
-    "IAC_TOOL holds anything but terraform or cloudformation.",
-    "Red at the second step; nothing else runs.",
     ci(DEV)
-    + dep(DEV, part="guard", at=1, note="The value is printed in the error and the job stops."),
-    inputs=["IAC_TOOL = something else"],
+    + dep(
+        DEV,
+        part="guard",
+        at=6,
+        note="refs/heads/<branch> cannot run dev (branch check of the front checks).",
+    ),
+    ref="any branch but develop",
 )
 dv(
     "dev-conf",
     "Missing variable or secret",
-    "A variable (AWS_REGION, ROUTE53_ZONE_ID) or secret (ROLE_ARN, AWS_ACCOUNT_ID, SUPPORT_EMAIL) is not set in the dev environment.",
+    "AWS_REGION, ROLE_ARN or AWS_ACCOUNT_ID is not set in the dev environment. (A missing SUPPORT_EMAIL stops the CloudFormation deploy step instead.)",
     "Red before AWS; every missing name is listed, no value is printed.",
-    ci(DEV) + dep(DEV, part="guard", at=3, note="One error line per missing name."),
+    ci(DEV) + dep(DEV, part="guard", at=6, note="One error line per missing name."),
 )
 dv(
     "dev-acct",
@@ -298,42 +434,48 @@ dv(
     + dep(
         DEV,
         part="guard",
-        at=7,
-        note="The caller account differs from AWS_ACCOUNT_ID; the error line prints the actual account number (the expected one is a secret, masked by GitHub; Destroy DEV masks both).",
+        at=6,
+        note="The caller account differs from AWS_ACCOUNT_ID; both numbers are masked in the log.",
+    ),
+)
+dv(
+    "dev-old",
+    "Old four-stack layout found",
+    "A stack of the old layout (auth, cert, auth-bff or frontend as separate stacks) still exists in the dev account.",
+    "Red, nothing changed: remove the old stacks first.",
+    ci(DEV)
+    + dep(
+        DEV,
+        part="guard",
+        at=6,
+        note="front_checks.py names the next step; no stack name with an account is printed.",
     ),
 )
 dv(
     "dev-owner",
-    "dev owned by the other tool",
-    "The owner guard finds the stacks of the other tool (exit 2), resources of both tools (exit 3) or cannot read the owner (exit 4).",
-    "Red, nothing changed. Destroy with the owning tool first, or set IAC_TOOL to it.",
+    "dev owned by Terraform",
+    "The owner guard finds Terraform state with resources (exit 2), resources of both tools (exit 3) or cannot read the owner (exit 4).",
+    "Red, nothing changed. This repository destroys a Terraform environment only by hand.",
     ci(DEV)
-    + dep(DEV, part="guard", at=8, note="The guard fails closed and prints which case it is."),
-    inputs=["IAC_TOOL = the tool that does not own dev"],
+    + dep(DEV, part="guard", at=7, note="The guard fails closed and prints which case it is."),
 )
 dv(
     "dev-guard",
     "Change set refused",
-    "A change set would replace or remove a resource (or import, or an unknown action).",
-    "Red. The refused change set is printed in full and deleted; the stacks deployed before it in this run stay updated.",
-    ci(DEV)
-    + dep(
-        DEV,
-        part="iac",
-        at=3,
-        note="The change-set guard of cfn_deploy.py refuses it; no exception list exists.",
-    ),
+    "The root change set or one of its nested change sets would replace or remove a resource (or import, or an unknown action).",
+    "Red. The refused change set is printed and deleted; nothing was executed.",
+    ci(DEV) + dep(DEV, part="iac", at=4, note="cfn_guard.py refuses it; no exception list exists."),
 )
 dv(
     "dev-recover",
-    "Stack left in ROLLBACK_COMPLETE",
-    "A first create of a dev stack failed earlier and left it in ROLLBACK_COMPLETE.",
-    "Green: dev only, that stack is deleted and created again (--recover-rollback). Other failed states stop the run.",
+    "Root left in ROLLBACK_COMPLETE",
+    "A first create of the dev root stack failed earlier and left it in ROLLBACK_COMPLETE.",
+    "Green: dev only, the root is deleted and created again (--recover-rollback). Other failed states stop the run.",
     ci(DEV)
     + dep(
         DEV,
         notes={
-            "iac": "cfn_deploy.py deletes the ROLLBACK_COMPLETE stack, then creates it with a new change set."
+            "iac": "cfn_deploy.py deletes the ROLLBACK_COMPLETE root, then creates it with a new change set."
         },
     ),
 )
@@ -341,9 +483,9 @@ dv(
     "dev-smoke",
     "Login function smoke test fails",
     "POST /auth/refresh does not answer 401 JSON: for example 200 HTML (fell through to the page) or 403 (CloudFront may not invoke the function URL).",
-    "Red, but the infrastructure and the new page are already live: there is no rollback step.",
+    "Red, but the infrastructure, the contract and the new page are already live: there is no rollback step.",
     ci(DEV)
-    + dep(DEV, part="web", at=4, note="Ten attempts, 15 seconds apart, then the step fails."),
+    + dep(DEV, part="web", at=5, note="Ten attempts, 15 seconds apart, then the step fails."),
 )
 
 
@@ -374,55 +516,71 @@ def pv(
 
 
 PROD = "deploy-prod.yml"
-TFI = ["IAC_TOOL (prod environment) = terraform"]
+CFI = [CFN_IN.format(env="prod")]
 pv(
     "prod-push",
-    "Push to main, CI only",
+    "Push to main, no job",
     "A merge to main while DEPLOY_ON_PUSH is not 'true', which is the case today.",
-    "CI green; the deploy job is skipped by its if, so prod is not touched and no approval is asked. Run Deploy PROD by hand from main to deploy.",
-    ci(PROD) + dep(PROD, gate=True),
+    "No job runs, not even CI; prod is not touched and no approval is asked. Run Deploy PROD by hand from main to deploy.",
+    ci(PROD, gate=True) + dep(PROD, gate=True),
     [PUSH_OFF],
     manual=False,
 )
 pv(
-    "prod-tf",
-    "Manual run, Terraform",
-    "Run workflow on main. A manual run always deploys (a push does too when DEPLOY_ON_PUSH is 'true'). prod is owned by Terraform today (docs/architecture.md), so IAC_TOOL must be terraform in the prod environment.",
-    "prod updated by Terragrunt; page published; smoke tests green. If reviewers are configured, the job waits for them before it starts.",
+    "prod-manual",
+    "Manual run, deploy",
+    "Run workflow on main. Certificate PROD ran green and prod is free or owned by CloudFormation.",
+    "prod updated: root and nested stacks, prod hardening read back, alias contract published, page published, smoke tests green. If reviewers are configured, the job waits for them before it starts.",
+    ci(PROD) + dep(PROD, prod=True, approval=True),
+    CFI,
+)
+pv(
+    "prod-owned-tf",
+    "Terraform state found in the target account",
+    "The target account already holds Terraform-managed resources (for example a hand-made Terragrunt apply). New accounts start empty; the old accounts are not touched by this repository.",
+    "Red, nothing changed: the owner guard exits 2.",
     ci(PROD)
     + dep(
         PROD,
-        tool="terraform",
+        prod=True,
+        part="guard",
+        at=7,
         approval=True,
-        notes={
-            "iac": "Plan and apply run back to back in the same job: an approval, if any, happens before the job, never between plan and apply."
-        },
+        note="The target account belongs to the other tool.",
     ),
-    TFI,
+    CFI,
 )
 pv(
-    "prod-default",
-    "IAC_TOOL unset in prod",
-    "The prod environment has no IAC_TOOL, so the default cloudformation applies, but prod is owned by Terraform.",
-    "Red, nothing changed: the owner guard exits 2 (documented in docs/technical.md).",
-    ci(PROD) + dep(PROD, part="guard", at=8, approval=True, note="prod belongs to the other tool."),
-    ["IAC_TOOL unset = cloudformation"],
+    "prod-tf",
+    "IAC_TOOL = terraform",
+    "IAC_TOOL is still terraform in the prod environment.",
+    "Red at the first step, before any credential or AWS call.",
+    ci(PROD)
+    + dep(
+        PROD,
+        prod=True,
+        part="guard",
+        at=0,
+        approval=True,
+        note="IAC_TOOL=terraform is not supported by this workflow (spec 010).",
+    ),
+    ["IAC_TOOL (prod environment) = terraform"],
 )
 pv(
     "prod-waf",
     "Web ACL not configured",
-    "WAF_WEB_ACL_ARN is empty in the prod environment.",
-    "Red before AWS: prod must sit behind the existing shared web ACL.",
+    "WAF_WEB_ACL_ARN is empty in the prod environment, or is not a CloudFront web ACL of the account.",
+    "Red before any change: prod must sit behind the existing shared web ACL.",
     ci(PROD)
     + dep(
         PROD,
-        tool="terraform",
+        prod=True,
         part="guard",
-        at=3,
+        at=6,
         approval=True,
-        note="The prod-only check of WAF_WEB_ACL_ARN fails.",
+        note="The prod-only web ACL check of the front checks fails.",
     ),
-    TFI,
+    CFI,
 )
 pv(
     "prod-devvar",
@@ -432,13 +590,13 @@ pv(
     ci(PROD)
     + dep(
         PROD,
-        tool="terraform",
+        prod=True,
         part="guard",
         at=3,
         approval=True,
         note="Real-time mode and live history are dev only.",
     ),
-    TFI,
+    CFI,
 )
 pv(
     "prod-branch",
@@ -448,13 +606,13 @@ pv(
     ci(PROD)
     + dep(
         PROD,
-        tool="terraform",
+        prod=True,
         part="guard",
-        at=2,
+        at=6,
         approval=True,
-        note="refs/heads/develop cannot deploy prod.",
+        note="refs/heads/develop cannot run prod.",
     ),
-    TFI,
+    CFI,
     manual=True,
     ref="any branch but main",
 )
@@ -494,7 +652,7 @@ pv(
             "note": "Not run.",
         },
     ],
-    TFI,
+    CFI,
 )
 
 
@@ -508,20 +666,14 @@ def xv(
     owner: str,
     fail: tuple[str, int, str] | None = None,
     confirm: bool = True,
+    inputs: list[str] | None = None,
 ) -> None:
-    run_skip = {
-        ("cloudformation", "plan"): [0, 1, 2, 4],
-        ("cloudformation", "destroy"): [0, 1, 2],
-        ("terraform", "plan"): [2, 3, 4],
-        ("terraform", "destroy"): [3],
-        ("none", "plan"): [0, 1, 2, 3, 4],
-        ("none", "destroy"): [0, 1, 2, 3],
-    }
-    owner_skip = {"cloudformation": [1, 2, 3], "terraform": [1], "none": [2, 3, 4]}
+    run_skip = {"plan": [1, 2, 3, 4, 5], "destroy": [0]}
+    owner_skip = {"cloudformation": [1], "none": []}
     parts = [
         ("check", "x_check", []),
         ("owner", "x_owner", owner_skip[owner]),
-        ("run", "x_run", run_skip[(owner, mode)]),
+        ("run", "x_run", run_skip[mode]),
     ]
     st: list[dict[str, Any]] = []
     prev: list[str] = []
@@ -531,7 +683,7 @@ def xv(
         if prev:
             d["after"] = prev
         if dead:
-            d.update(outcome="skipped", note="Not run: an earlier step of the same job failed.")
+            d.update(outcome="skipped", note=STOPPED)
         else:
             if skip:
                 d["skip"] = skip
@@ -541,11 +693,11 @@ def xv(
                 dead = True
         st.append(d)
         prev = [d["id"]]
-    inputs = [f"mode = {mode}"] + (
+    base = [f"mode = {mode}"] + (
         ["confirm = <repository name>"] if mode == "destroy" and confirm else []
     )
     if mode == "destroy" and not confirm:
-        inputs.append("confirm = anything else")
+        base.append("confirm = anything else")
     add(
         id,
         "Destroy DEV",
@@ -555,7 +707,7 @@ def xv(
         "manual",
         "Run Destroy DEV",
         "develop",
-        inputs,
+        base + (inputs or []),
         "destroy-dev.yml",
         st,
     )
@@ -563,68 +715,62 @@ def xv(
 
 xv(
     "x-plan-cfn",
-    "Plan only, CloudFormation",
+    "Plan only",
     "The default mode. dev is owned by CloudFormation.",
-    "Lists the stacks present and the Cognito user count in the job summary. Nothing is deleted.",
+    "Lists the root stack, its nested stacks, the certificate stack, the Cognito user count and the DNS contract parameter names in the job summary. Nothing is deleted.",
     "plan",
     "cloudformation",
 )
 xv(
     "x-destroy-cfn",
-    "Destroy, CloudFormation",
+    "Destroy",
     "mode destroy with the repository name typed in confirm.",
-    "Stacks deleted in reverse order (frontend, auth-bff, cert, auth), web bucket emptied, a pending client secret force-deleted, leftover check green. All dev users are deleted with the pool.",
+    "Web bucket emptied, root stack deleted (nested stacks with it), then the certificate stack, a pending client secret force-deleted and the DNS contract of this repository deleted last; leftover check green. All dev users are deleted with the pool. The DNS repository then removes the records.",
     "destroy",
     "cloudformation",
 )
 xv(
-    "x-plan-tf",
-    "Plan only, Terraform",
-    "mode plan while dev is owned by Terraform.",
-    "The destroy plan of the three units is in the job summary. Nothing is deleted.",
-    "plan",
-    "terraform",
-)
-xv(
-    "x-destroy-tf",
-    "Destroy, Terraform",
-    "mode destroy with the name typed, dev owned by Terraform.",
-    "Terragrunt destroys the units in reverse dependency order; leftover check green.",
-    "destroy",
-    "terraform",
-)
-xv(
     "x-none",
     "Nothing to destroy",
-    "Neither tool owns resources in dev, mode destroy.",
-    "Only the leftover check runs. In mode plan nothing runs after the detection.",
+    "No tool owns stacks in dev, mode destroy (for example a rerun after a failed cleanup).",
+    "The destroy step still runs the secret and contract cleanup, then the leftover check.",
     "destroy",
     "none",
+)
+xv(
+    "x-tf",
+    "IAC_TOOL = terraform",
+    "IAC_TOOL is terraform in the dev environment.",
+    "Red at the first step, before any credential or AWS call.",
+    "plan",
+    "cloudformation",
+    fail=("check", 0, "IAC_TOOL=terraform is not supported by this workflow (spec 010)."),
+    inputs=["IAC_TOOL (dev environment) = terraform"],
 )
 xv(
     "x-confirm",
     "Wrong confirmation text",
     "mode destroy, but confirm is empty or not the repository name.",
-    "Red at the first check; nothing touched.",
+    "Red at the request check; nothing touched.",
     "destroy",
     "cloudformation",
-    fail=("check", 1, "The name typed does not match the repository name."),
+    fail=("check", 2, "The name typed does not match the repository name."),
     confirm=False,
 )
 xv(
     "x-branch",
     "Run from another branch",
     "Destroy DEV started from any branch but develop.",
-    "Red at the first check; nothing touched.",
+    "Red at the request check; nothing touched.",
     "plan",
     "cloudformation",
-    fail=("check", 1, "Only develop can destroy dev."),
+    fail=("check", 2, "Only develop can destroy dev."),
 )
 xv(
-    "x-both",
-    "Both tools own resources",
-    "Stacks and Terraform state with resources exist together in dev (exit 3), or the owner cannot be read (exit 4).",
-    "Red, nothing deleted: fix by hand.",
+    "x-owner",
+    "Terraform or both own dev",
+    "Terraform state with resources exists in dev (exit 5), together with stacks (exit 3), or the owner cannot be read (exit 4).",
+    "Red, nothing deleted: a Terraform environment is destroyed by hand with Terragrunt.",
     "destroy",
     "cloudformation",
     fail=("owner", 0, "The guard fails closed."),
@@ -632,11 +778,11 @@ xv(
 xv(
     "x-left",
     "Something is left behind",
-    "After the destroy the leftover check still finds a resource tagged with this repository, or a secret pending deletion.",
+    "After the destroy the leftover check still finds a resource tagged with this repository, a stack, a contract parameter or a secret pending deletion.",
     "Red; the report is in the job summary. The destroy itself already ran.",
     "destroy",
     "cloudformation",
-    fail=("run", 4, "post_destroy_check.py exits 1 after 4 retries."),
+    fail=("run", 5, "post_destroy_check.py exits 1 after 4 retries."),
 )
 
 
@@ -822,9 +968,9 @@ ss(
 
 DATA: dict[str, Any] = {
     "title": "Web page: GitHub Actions pipelines",
-    "subtitle": "Seven workflows: CI, Deploy DEV, Deploy PROD, the reusable deployment, Destroy DEV, the custom rules scan and the security scan",
-    "asOf": "2026-12-04",
-    "source": ".github/workflows/*.yml, .github/actions/setup-iac and scripts/ (working tree, develop); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit c39cd671908760a22695152bf11cb70718078bfc",
+    "subtitle": "Ten workflows: CI, Certificate DEV and PROD with the reusable certificate run, Deploy DEV and PROD with the reusable deployment, Destroy DEV, the custom rules scan and the security scan",
+    "asOf": "2026-12-11",
+    "source": ".github/workflows/*.yml, .github/actions/front-checks and setup-iac, and scripts/ (working tree of spec 010); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit c39cd671908760a22695152bf11cb70718078bfc",
     "files": files,
     "stages": stages,
     "scenarios": sc,

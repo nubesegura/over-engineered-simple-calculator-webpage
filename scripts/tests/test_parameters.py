@@ -1,28 +1,54 @@
-"""Consistency of parameters/dev.json, parameters/prod.json and templates/stacks.json."""
+"""Consistency of parameters/<env>-us-east-2.json and templates/stacks.json."""
 
 from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from pathlib import Path
 
 import pytest
 
-import cfn_deploy
-from iac_common import REPO_ROOT, load_stacks
+from iac_common import (
+    REPO_ROOT,
+    ConfigError,
+    load_parameters,
+    load_stacks,
+    parameters_path,
+)
 
 MANDATORY_TAGS = {"team-owner", "project-name", "app-name", "repo-name", "env-type"}
 FORBIDDEN_KEYS = ("Email", "Secret", "Password", "Token", "HostedZoneId")
+DOMAINS = {
+    "dev": "over-engineered-simple-calculator.dev.nube-segura.com",
+    "prod": "over-engineered-simple-calculator.nube-segura.com",
+}
+BOUNDARY = "iamp-useast2-baseline-boundary-org"
 
 
-def load(env: str) -> dict[str, Any]:
-    config = json.loads((REPO_ROOT / "parameters" / f"{env}.json").read_text(encoding="utf-8"))
-    assert isinstance(config, dict)
-    return config
+def test_old_parameter_files_are_gone() -> None:
+    assert not (REPO_ROOT / "parameters" / "dev.json").exists()
+    assert not (REPO_ROOT / "parameters" / "prod.json").exists()
+    assert sorted(p.name for p in (REPO_ROOT / "parameters").iterdir()) == [
+        "dev-us-east-2.json",
+        "prod-us-east-2.json",
+    ]
+
+
+def test_loader_reads_the_regional_file() -> None:
+    assert parameters_path("dev").name == "dev-us-east-2.json"
+    assert load_parameters("prod")["Parameters"]["EnvType"] == "prod"
+
+
+def test_loader_refuses_missing_and_malformed_files(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError):
+        load_parameters("dev", tmp_path)
+    parameters_path("dev", tmp_path).write_text('{"Parameters": {}}', encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_parameters("dev", tmp_path)
 
 
 def test_both_files_have_identical_keys() -> None:
-    dev, prod = load("dev"), load("prod")
+    dev, prod = load_parameters("dev"), load_parameters("prod")
     assert set(dev) == set(prod) == {"Parameters", "Tags"}
     assert set(dev["Parameters"]) == set(prod["Parameters"])
     assert set(dev["Tags"]) == set(prod["Tags"]) == MANDATORY_TAGS
@@ -30,24 +56,31 @@ def test_both_files_have_identical_keys() -> None:
 
 @pytest.mark.parametrize("env", ["dev", "prod"])
 def test_environment_identity_is_consistent(env: str) -> None:
-    config = load(env)
+    config = load_parameters(env)
     assert config["Parameters"]["EnvType"] == env
     assert config["Tags"]["env-type"] == env
     assert config["Tags"]["repo-name"] == "over-engineered-simple-calculator-webpage"
+    assert config["Parameters"]["DomainName"] == DOMAINS[env]
+    assert config["Parameters"]["PermissionsBoundaryName"] == BOUNDARY
 
 
 @pytest.mark.parametrize("env", ["dev", "prod"])
 def test_values_are_strings_without_secrets_or_account_data(env: str) -> None:
-    config = load(env)
+    config = load_parameters(env)
     assert all(isinstance(v, str) for v in config["Parameters"].values())
     assert all(isinstance(v, str) for v in config["Tags"].values())
     assert not [k for k in config["Parameters"] if any(word in k for word in FORBIDDEN_KEYS)]
     assert config["Parameters"]["WebAclArn"] == ""
-    assert not re.search(r"\d{12}", json.dumps(config))
+    text = json.dumps(config)
+    assert not re.search(r"\d{12}", text)
+    assert "arn:" not in text
+    # No host other than the two web domains (the temporary management-account host stays out).
+    hosts = set(re.findall(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", text))
+    assert hosts == {DOMAINS[env]}
 
 
 def test_prod_invariants_hold() -> None:
-    prod = load("prod")["Parameters"]
+    prod = load_parameters("prod")["Parameters"]
     assert prod["UserPoolDeletionProtection"] == "ACTIVE"
     assert prod["TracingMode"] == "Active"
     assert prod["LogRetentionDays"] == "365"
@@ -56,60 +89,59 @@ def test_prod_invariants_hold() -> None:
 
 
 def test_dev_uses_the_cheap_settings() -> None:
-    dev = load("dev")["Parameters"]
+    dev = load_parameters("dev")["Parameters"]
     assert dev["UserPoolDeletionProtection"] == "INACTIVE"
     assert dev["TracingMode"] == "PassThrough"
     assert dev["PriceClass"] == "PriceClass_100"
     assert dev["DomainName"].split(".", 1)[1].startswith("dev.")
 
 
-def test_stacks_match_between_environments() -> None:
+def test_catalog_has_root_and_cert_per_environment() -> None:
+    for env in ("dev", "prod"):
+        _, entries = load_stacks(env)
+        assert [e["unit"] for e in entries] == ["root", "cert"]
+        root, cert = entries
+        assert root["stack"] == f"stk-useast2-oecalc-web-{env}"
+        assert (root["region"], root["template"], root["sam"]) == (
+            "us-east-2",
+            "templates/root.yaml",
+            True,
+        )
+        assert cert["stack"] == f"stk-useast1-oecalc-web-cert-{env}"
+        assert (cert["region"], cert["template"], cert["sam"]) == (
+            "us-east-1",
+            "templates/cert.yaml",
+            False,
+        )
+
+
+def test_catalog_lists_the_four_legacy_stacks_per_environment() -> None:
+    data, _ = load_stacks("dev")
+    for env in ("dev", "prod"):
+        legacy = data["legacyStacks"][env]
+        assert [(e["stack"], e["region"]) for e in legacy] == [
+            (f"stk-useast2-oecalc-auth-{env}", "us-east-2"),
+            (f"stk-useast1-oecalc-cert-{env}", "us-east-1"),
+            (f"stk-useast2-oecalc-auth-bff-{env}", "us-east-2"),
+            (f"stk-useast2-oecalc-frontend-{env}", "us-east-2"),
+        ]
+
+
+def test_catalog_reads_both_buckets_from_ssm_and_units_include_the_cert() -> None:
+    data, _ = load_stacks("dev")
+    assert data["artifactsBucketParameter"] == "/addons/org/sam-artifacts/bucket-name"
+    assert data["terraformStateBucketParameter"] == "/addons/org/tfstate/bucket-name"
+    assert "terraformStateBucketPattern" not in data
+    assert "edge/cert" in data["terraformUnits"]
+    text = (REPO_ROOT / "templates" / "stacks.json").read_text(encoding="utf-8")
+    assert "bckt-" not in text
+    assert not re.search(r"\d{12}", text)
+
+
+def test_catalog_matches_between_environments() -> None:
     _, dev = load_stacks("dev")
     _, prod = load_stacks("prod")
     keys = ("unit", "region", "template", "sam")
     assert [[e[k] for k in keys] for e in dev] == [[e[k] for k in keys] for e in prod]
     assert all(e["stack"].endswith("-dev") for e in dev)
     assert all(e["stack"].endswith("-prod") for e in prod)
-    assert [e["unit"] for e in dev] == ["auth", "cert", "auth-bff", "frontend"]
-
-
-@pytest.mark.parametrize("env", ["dev", "prod"])
-def test_every_template_parameter_has_a_source(env: str) -> None:
-    config = load(env)
-    _, entries = load_stacks(env)
-    for entry in entries:
-        template = (REPO_ROOT / entry["template"]).read_text(encoding="utf-8")
-        consumed = {p for p, _, _ in cfn_deploy.CONSUMES.get(entry["unit"], [])}
-        provided = (
-            set(config["Parameters"])
-            | set(cfn_deploy.TAG_PARAMETERS)
-            | set(cfn_deploy.ENV_PARAMETERS)
-            | consumed
-        )
-        required = {
-            n for n, default in cfn_deploy.template_parameters(template).items() if default is None
-        }
-        assert required <= provided, (
-            f"{entry['template']}: no source for {sorted(required - provided)}"
-        )
-
-
-def test_consumed_outputs_exist_in_the_producer_templates() -> None:
-    _, entries = load_stacks("dev")
-    templates = {
-        e["unit"]: (REPO_ROOT / e["template"]).read_text(encoding="utf-8") for e in entries
-    }
-    for consumer, links in cfn_deploy.CONSUMES.items():
-        for _, producer, key in links:
-            outputs = templates[producer].split("\nOutputs:", 1)[1]
-            assert f"\n  {key}:" in outputs, f"{producer} has no output {key} (used by {consumer})"
-
-
-def test_stack_policy_is_valid_json_with_the_protected_resources() -> None:
-    policy = cfn_deploy.load_stack_policy()
-    template_text = "".join(
-        (REPO_ROOT / e["template"]).read_text(encoding="utf-8") for e in load_stacks("prod")[1]
-    )
-    for resource in policy["Statement"][1]["Resource"]:
-        logical = resource.removeprefix("LogicalResourceId/")
-        assert f"\n  {logical}:" in template_text
