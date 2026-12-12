@@ -133,10 +133,52 @@ def test_only_deploy_dev_has_the_mode_input() -> None:
     assert "mode:" in reusable and "default: deploy" in reusable
 
 
-def test_callers_of_reusable_workflows_that_read_secrets_pass_them() -> None:
-    """Environment secrets reach a reusable workflow only when the caller passes them."""
+def code_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if not line.strip().startswith("#")]
+
+
+def declared_secrets(text: str) -> dict[str, bool]:
+    """Secrets declared under on.workflow_call.secrets, with their `required` flag."""
+    found: dict[str, bool] = {}
+    in_block, name = False, ""
+    for line in code_lines(text):
+        if line == "    secrets:":
+            in_block = True
+        elif in_block and re.match(r"^\S|^  \S|^    \S", line):
+            in_block = False
+        elif in_block and (match := re.match(r"^      (\w+):\s*$", line)):
+            name = match.group(1)
+            found[name] = False
+        elif in_block and line.strip() == "required: true":
+            found[name] = True
+    return found
+
+
+def called_workflows(text: str) -> list[str]:
+    return re.findall(r"uses: \./\.github/workflows/([\w.-]+)", "\n".join(code_lines(text)))
+
+
+def test_callers_never_use_secrets_inherit() -> None:
+    for caller in sorted(WORKFLOWS.glob("*.yml")):
+        assert not re.search(r"^\s*secrets:\s*inherit", caller.read_text("utf-8"), re.MULTILINE), (
+            caller.name
+        )
+
+
+def test_reusable_workflows_declare_every_secret_they_read() -> None:
+    for reusable in sorted(WORKFLOWS.glob("*.yml")):
+        text = reusable.read_text(encoding="utf-8")
+        if "workflow_call:" not in text:
+            continue
+        read_names = set(re.findall(r"secrets\.(\w+)", "\n".join(code_lines(text))))
+        assert read_names == set(declared_secrets(text)), reusable.name
+
+
+def test_callers_pass_every_secret_the_reusable_workflow_declares() -> None:
     for caller in sorted(WORKFLOWS.glob("*.yml")):
         text = caller.read_text(encoding="utf-8")
-        for callee in re.findall(r"uses: \./\.github/workflows/([\w.-]+)", text):
-            if "secrets." in read(callee):
-                assert "secrets: inherit" in text, f"{caller.name} -> {callee}"
+        for callee in called_workflows(text):
+            for secret in declared_secrets(read(callee)):
+                assert f"      {secret}: ${{{{ secrets.{secret} }}}}" in text, (
+                    f"{caller.name} -> {callee}: {secret}"
+                )
