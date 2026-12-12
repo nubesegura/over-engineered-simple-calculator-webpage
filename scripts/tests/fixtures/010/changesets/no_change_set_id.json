@@ -1,0 +1,15 @@
+{
+  "description": "Nested stack change without ChangeSetId",
+  "root": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AuthBffStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "Replacement": "False"
+      }
+    }
+  ],
+  "nested": {}
+}

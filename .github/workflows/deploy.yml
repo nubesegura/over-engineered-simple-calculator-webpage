@@ -1,0 +1,405 @@
+name: Deploy (reusable)
+
+# Provisions one environment (Cognito, the auth BFF function, S3 + CloudFront; the ACM certificate
+# has its own workflow and the DNS records are applied by the DNS repository) with the tool chosen by the GitHub environment variable IAC_TOOL, then builds the
+# Flutter web app and publishes it. IAC_TOOL must be "cloudformation" (default when unset: SAM and
+# CloudFormation through scripts/cfn_deploy.py); "terraform" and anything else fail in the first step,
+# before any credential or AWS call (spec 010: CloudFormation only, Terraform is validated offline in CI).
+# The owner guard (scripts/iac_owner_guard.py) runs before any plan or deploy and stops the job
+# when the environment belongs to the other tool. Called by deploy-dev.yml and deploy-prod.yml;
+# the GitHub environment of the same name provides the secrets/variables and, for prod, the
+# manual approval gate. The input mode (cloudformation, dev only) is "deploy" (default), "review-only"
+# (change set and guard, nothing executed), "evidence" (review-only with the OD10-1 evidence) or
+# "check-nested-policy" (spec 010 task 6.6: sets the prod nested stack policies on the dev nested stacks with
+# this deploy role, reads them back and restores allow-all; no build, publish or smoke test).
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Target environment (dev or prod); also the GitHub environment name
+        required: true
+        type: string
+      mode:
+        description: "deploy (default), review-only, evidence or check-nested-policy (dev only, cloudformation only)"
+        required: false
+        type: string
+        default: deploy
+
+permissions:
+  id-token: write # Required for requesting the JWT for AWS OIDC
+  contents: read # Required for actions/checkout
+
+env:
+  FLUTTER_VERSION: "3.47.5"
+  PYTHON_VERSION: "3.14"
+  SAM_CLI_VERSION: "1.158.0"
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 90
+    # Never run two operations on one environment at once (same group as certificate.yml and destroy-dev.yml).
+    concurrency:
+      group: iac-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      # Default cloudformation; any other value fails in the first step.
+      IAC_TOOL: ${{ vars.IAC_TOOL || 'cloudformation' }}
+      # SUPPORT_EMAIL (alert destination) and WAF_WEB_ACL_ARN are scoped to the steps that need them.
+    steps:
+      - name: Reject the Terraform path
+        run: |
+          case "$IAC_TOOL" in
+            cloudformation) echo "IaC tool: $IAC_TOOL" ;;
+            terraform)
+              echo "::error::IAC_TOOL=terraform is not supported by this workflow (spec 010): the repository deploys with CloudFormation only. Terraform is validated offline in CI. Set IAC_TOOL to cloudformation or remove the variable"
+              exit 1
+              ;;
+            *)
+              echo "::error::Variable IAC_TOOL must be 'cloudformation' (got '$IAC_TOOL')"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate the mode
+        env:
+          TARGET: ${{ inputs.environment }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in
+            deploy) ;;
+            review-only | evidence | check-nested-policy)
+              if [ "$TARGET" != "dev" ]; then
+                echo "::error::Mode '$MODE' exists for dev only"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Mode must be deploy, review-only, evidence or check-nested-policy (got '$MODE')"
+              exit 1
+              ;;
+          esac
+          echo "Mode: $MODE"
+
+      # Build inputs only (names, never values): real-time mode and live history are dev only, so fail before any
+      # infrastructure step (the build step checks again). Branch, secrets, AWS_REGION and WAF_WEB_ACL_ARN are
+      # checked by the front checks below.
+      - name: Validate build inputs
+        env:
+          TARGET: ${{ inputs.environment }}
+          WS_BASE_URL: ${{ vars.WS_BASE_URL }}
+          EVENTS_REALTIME_DOMAIN: ${{ vars.EVENTS_REALTIME_DOMAIN }}
+          EVENTS_HTTP_DOMAIN: ${{ vars.EVENTS_HTTP_DOMAIN }}
+          GRAPHQL_URL: ${{ vars.GRAPHQL_URL }}
+          AI_API_BASE_URL: ${{ vars.AI_API_BASE_URL }}
+        run: |
+          missing=0
+          if [ "$TARGET" = "prod" ]; then
+            for dev_only in WS_BASE_URL EVENTS_REALTIME_DOMAIN EVENTS_HTTP_DOMAIN GRAPHQL_URL; do
+              if [ -n "${!dev_only}" ]; then
+                echo "::error::${dev_only} must not be defined for prod (real-time and live history are dev only). Remove the variable from the prod environment and from the repository scope."
+                missing=1
+              fi
+            done
+            if [ -n "$AI_API_BASE_URL" ] && echo "$AI_API_BASE_URL" | grep -q "\.dev\."; then
+              echo "::error::AI_API_BASE_URL for prod cannot point to dev domain"
+              missing=1
+            fi
+          fi
+          # The AI address, when set, must be https in every environment (the ID token is sent to it); empty disables the AI tab.
+          if [ -n "$AI_API_BASE_URL" ] && { [[ "$AI_API_BASE_URL" != https://?* ]] || [[ "$AI_API_BASE_URL" =~ [[:space:]] ]]; }; then
+            echo "::error::AI_API_BASE_URL must be an https:// address without spaces"
+            missing=1
+          fi
+          [ "$missing" -eq 0 ] || exit 1
+
+      # Installs run before the AWS credentials exist, so no package code sees them.
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: scripts/requirements-dev.txt
+
+      - name: Install script dependencies
+        run: pip install -r scripts/requirements-dev.txt
+
+      # SAM CLI pins its own boto3, so it lives in a separate venv and only the sam executable is
+      # put on PATH (scripts/cfn_deploy.py keeps the boto3 of requirements-dev.txt).
+      - name: Setup SAM CLI
+        if: ${{ inputs.mode != 'check-nested-policy' }}
+        run: |
+          python -m venv "$RUNNER_TEMP/sam-venv"
+          "$RUNNER_TEMP/sam-venv/bin/python" -m pip install --disable-pip-version-check "aws-sam-cli==${SAM_CLI_VERSION}"
+          mkdir -p "$RUNNER_TEMP/sam-bin"
+          ln -s "$RUNNER_TEMP/sam-venv/bin/sam" "$RUNNER_TEMP/sam-bin/sam"
+          echo "$RUNNER_TEMP/sam-bin" >> "$GITHUB_PATH"
+
+      # Branch, configuration (names only), OIDC (one hour), account check and the read-only front checks, with the
+      # packaging bucket check and, in prod, the web ACL check (shared with the certificate and destroy workflows).
+      - name: Front checks
+        uses: ./.github/actions/front-checks
+        with:
+          environment: ${{ inputs.environment }}
+          role-arn: ${{ secrets.ROLE_ARN }}
+          account-id: ${{ secrets.AWS_ACCOUNT_ID }}
+          aws-region: ${{ vars.AWS_REGION }}
+          support-email-set: ${{ secrets.SUPPORT_EMAIL != '' }}
+          check-bucket: "true"
+          waf-web-acl-arn: ${{ vars.WAF_WEB_ACL_ARN }}
+          check-web-acl: ${{ inputs.environment == 'prod' }}
+
+      # First action against the environment: stops when it is owned by the other tool, by both,
+      # or when the owner cannot be read (fail closed). Read-only: describe-stacks and the
+      # Terraform state objects (counted in memory, never printed or written).
+      - name: Owner guard
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          set +e
+          python scripts/iac_owner_guard.py check --env "$TARGET"
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "Owner guard: '$TARGET' is free or already owned by $IAC_TOOL" ;;
+            2) echo "::error::'$TARGET' is owned by the other IaC tool. Destroy it with that tool first" ;;
+            3) echo "::error::Both Terraform and CloudFormation own resources in '$TARGET' (inconsistent). Fix by hand before deploying" ;;
+            *) echo "::error::The owner of '$TARGET' could not be determined (exit $rc); nothing was changed" ;;
+          esac
+          exit "$rc"
+
+      # ---- cloudformation path -----------------------------------------------------
+      # One root change set with the nested change sets, inspected by the guard before it runs; replacements and
+      # deletions are refused. The job summary gets the contract table, its hash and "contract changed, apply the DNS
+      # repository"; the contract document is uploaded below.
+      - name: CloudFormation deploy
+        id: cfn
+        if: ${{ inputs.mode != 'check-nested-policy' }}
+        env:
+          TARGET: ${{ inputs.environment }}
+          MODE: ${{ inputs.mode }}
+          SUPPORT_EMAIL: ${{ secrets.SUPPORT_EMAIL }}
+          WAF_WEB_ACL_ARN: ${{ vars.WAF_WEB_ACL_ARN }}
+          CONTRACT_DOCUMENT: ${{ runner.temp }}/dns-contract-alias.json
+        run: |
+          set -o pipefail
+          FLAGS=()
+          # Dev only: a stack left in ROLLBACK_COMPLETE by a failed first create is deleted and created again.
+          if [ "$TARGET" = "dev" ] && [ "$MODE" = "deploy" ]; then FLAGS+=(--recover-rollback); fi
+          if [ "$MODE" = "review-only" ] || [ "$MODE" = "evidence" ]; then FLAGS+=(--review-only); fi
+          if [ "$MODE" = "evidence" ]; then FLAGS+=(--evidence); fi
+          python scripts/cfn_deploy.py deploy --env "$TARGET" "${FLAGS[@]}" 2>&1 | tee "$RUNNER_TEMP/cfn-deploy.txt"
+
+      # Dev only. Sets the prod nested stack policies on the dev nested stacks with the deploy role (the same role
+      # prod uses), reads them back and restores allow-all. A refusal is the accepted deviation AD-P1 (a warning, not
+      # a failure); the outcome per nested stack goes to the job summary. The restore runs only after a successful set.
+      - name: Check the nested stack policies
+        if: ${{ inputs.mode == 'check-nested-policy' }}
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          set -o pipefail
+          python scripts/cfn_deploy.py check-nested-policy --env "$TARGET" 2>&1 | tee "$RUNNER_TEMP/nested-policy.txt"
+
+      - name: Nested policy summary
+        if: ${{ always() && inputs.mode == 'check-nested-policy' }}
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          {
+            echo "### Nested stack policy check ($TARGET)"
+            echo
+            echo '```'
+            if [ -s "$RUNNER_TEMP/nested-policy.txt" ]; then
+              grep -E '^::(error|warning)::|nested stack policy was set and read back|nested stack policy attached and read back' "$RUNNER_TEMP/nested-policy.txt" || echo "(no policy lines in the output)"
+            else
+              echo "(the check produced no output)"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Names and targets of public DNS records only (the builder refuses account ids).
+      - name: Upload the contract document
+        if: ${{ !cancelled() && inputs.mode != 'check-nested-policy' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dns-contract-alias-${{ inputs.environment }}
+          path: ${{ runner.temp }}/dns-contract-alias.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # ---- both paths --------------------------------------------------------------
+      # The backends (sls, ecs) trust this environment's user pool. The owner copies these
+      # two values by hand into the GitHub environment variables of the same name in each
+      # backend repository. A third value, the public app client (no secret), is for
+      # command-line tools and end-to-end tests only (websocket repository); it is never
+      # for the BFF or the backends. All three are identifiers, not secrets.
+      - name: Hand-off values for the backends
+        if: ${{ inputs.mode == 'deploy' }}
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          POOL_ID=$(sed -n 's/^COGNITO_USER_POOL_ID=//p' "$RUNNER_TEMP/cfn-deploy.txt" | tail -n 1)
+          CLIENT_ID=$(sed -n 's/^COGNITO_APP_CLIENT_ID=//p' "$RUNNER_TEMP/cfn-deploy.txt" | tail -n 1)
+          PUBLIC_CLIENT_ID=$(sed -n 's/^COGNITO_PUBLIC_APP_CLIENT_ID=//p' "$RUNNER_TEMP/cfn-deploy.txt" | tail -n 1)
+          if [ -z "$POOL_ID" ] || [ -z "$CLIENT_ID" ] || [ -z "$PUBLIC_CLIENT_ID" ]; then
+            echo "::error::The Cognito identifiers could not be read from the deployment"
+            exit 1
+          fi
+          {
+            echo "### Cognito hand-off ($TARGET, $IAC_TOOL)"
+            echo
+            echo "Create these variables in the '$TARGET' GitHub environment of each backend repository (sls, ecs):"
+            echo
+            echo '```'
+            echo "COGNITO_USER_POOL_ID=$POOL_ID"
+            echo "COGNITO_APP_CLIENT_ID=$CLIENT_ID"
+            echo '```'
+            echo
+            echo "Public app client (no secret). Only for command-line tools and end-to-end tests (websocket repository). Never for the BFF or the backends:"
+            echo
+            echo '```'
+            echo "COGNITO_PUBLIC_APP_CLIENT_ID=$PUBLIC_CLIENT_ID"
+            echo '```'
+          }>> "$GITHUB_STEP_SUMMARY"
+
+      # The API address is derived from the host of the page (optional override: variable
+      # API_BASE_URL) and the user logs in through the BFF. The environment-specific build inputs
+      # WS_BASE_URL, EVENTS_REALTIME_DOMAIN, EVENTS_HTTP_DOMAIN, and GRAPHQL_URL exist in dev only:
+      # they are passed to the build for dev and the build fails if any of them is set for prod.
+      - name: Setup Flutter
+        if: ${{ inputs.mode == 'deploy' }}
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Build Flutter Web
+        if: ${{ inputs.mode == 'deploy' }}
+        working-directory: src/calculator_app
+        env:
+          # Optional override of the API address; empty keeps the address derived from the host.
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          # Dev only (real-time mode and live history). Never defined for prod; the values are never printed.
+          WS_BASE_URL: ${{ vars.WS_BASE_URL }}
+          EVENTS_REALTIME_DOMAIN: ${{ vars.EVENTS_REALTIME_DOMAIN }}
+          EVENTS_HTTP_DOMAIN: ${{ vars.EVENTS_HTTP_DOMAIN }}
+          GRAPHQL_URL: ${{ vars.GRAPHQL_URL }}
+          AI_API_BASE_URL: ${{ vars.AI_API_BASE_URL }}
+          TARGET: ${{ inputs.environment }}
+        run: |
+          if [ "$TARGET" = "prod" ]; then
+            for dev_only in WS_BASE_URL EVENTS_REALTIME_DOMAIN EVENTS_HTTP_DOMAIN GRAPHQL_URL; do
+              if [ -n "${!dev_only}" ]; then
+                echo "::error::${dev_only} must not be defined for prod (real-time and live history are dev only). Remove the variable from the prod environment and from the repository scope."
+                exit 1
+              fi
+            done
+            if [ -n "$AI_API_BASE_URL" ] && echo "$AI_API_BASE_URL" | grep -q "\.dev\."; then
+              echo "::error::AI_API_BASE_URL for prod cannot point to dev domain"
+              exit 1
+            fi
+          fi
+          if [ -n "$AI_API_BASE_URL" ] && { [[ "$AI_API_BASE_URL" != https://?* ]] || [[ "$AI_API_BASE_URL" =~ [[:space:]] ]]; }; then
+            echo "::error::AI_API_BASE_URL must be an https:// address without spaces"
+            exit 1
+          fi
+          flutter pub get
+          DEFINES=()
+          if [ -n "$API_BASE_URL" ]; then
+            DEFINES+=("--dart-define=API_BASE_URL=$API_BASE_URL")
+          fi
+          if [ -n "$AI_API_BASE_URL" ]; then
+            DEFINES+=("--dart-define=AI_API_BASE_URL=$AI_API_BASE_URL")
+          fi
+          if [ "$TARGET" = "dev" ]; then
+            if [ -n "$WS_BASE_URL" ]; then
+              DEFINES+=("--dart-define=WS_BASE_URL=$WS_BASE_URL")
+            fi
+            if [ -n "$EVENTS_REALTIME_DOMAIN" ]; then
+              DEFINES+=("--dart-define=EVENTS_REALTIME_DOMAIN=$EVENTS_REALTIME_DOMAIN")
+            fi
+            if [ -n "$EVENTS_HTTP_DOMAIN" ]; then
+              DEFINES+=("--dart-define=EVENTS_HTTP_DOMAIN=$EVENTS_HTTP_DOMAIN")
+            fi
+            if [ -n "$GRAPHQL_URL" ]; then
+              DEFINES+=("--dart-define=GRAPHQL_URL=$GRAPHQL_URL")
+            fi
+          fi
+          flutter build web --release --no-web-resources-cdn "${DEFINES[@]}"
+
+      - name: Publish web page
+        if: ${{ inputs.mode == 'deploy' }}
+        id: publish
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          BUCKET=$(python scripts/cfn_deploy.py output --env "$TARGET" --key WebBucketName)
+          DISTRIBUTION_ID=$(python scripts/cfn_deploy.py output --env "$TARGET" --key DistributionId)
+          WEBSITE_URL=$(python scripts/cfn_deploy.py output --env "$TARGET" --key WebsiteUrl)
+          DISTRIBUTION_DOMAIN=$(python scripts/cfn_deploy.py output --env "$TARGET" --key DistributionDomainName)
+          aws s3 sync "$GITHUB_WORKSPACE/src/calculator_app/build/web" "s3://$BUCKET" --delete
+          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths "/*"
+          echo "website_url=$WEBSITE_URL" >> "$GITHUB_OUTPUT"
+          echo "distribution_domain=$DISTRIBUTION_DOMAIN" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test
+        if: ${{ inputs.mode == 'deploy' }}
+        env:
+          WEBSITE_URL: ${{ steps.publish.outputs.website_url }}
+          DISTRIBUTION_DOMAIN: ${{ steps.publish.outputs.distribution_domain }}
+        run: |
+          # The alias record is published by the DNS repository after this run, so the web domain
+          # may not resolve yet. --connect-to dials the distribution domain while keeping the web
+          # domain as Host header and TLS server name (the alias is on the distribution and the
+          # certificate covers it). Retries cover the invalidation.
+          if [ -z "$DISTRIBUTION_DOMAIN" ] || [ -z "$WEBSITE_URL" ]; then
+            echo "::error::The website URL or the distribution domain output is empty; cannot run the smoke test"
+            exit 1
+          fi
+          WEB_HOST="${WEBSITE_URL#https://}"
+          curl -fsS --connect-to "$WEB_HOST:443:$DISTRIBUTION_DOMAIN:443" --retry 10 --retry-delay 15 --retry-all-errors "$WEBSITE_URL/" | grep -qi "<title>Over-Engineered Calculator</title>"
+          echo "Smoke test passed: $WEBSITE_URL"
+
+      # The BFF answers 401 (no refresh cookie) in JSON. A 200 HTML answer would mean the
+      # request fell through to the app page (custom error responses); a 403 would mean
+      # CloudFront is not allowed to invoke the function URL. For a POST, the signed
+      # request needs the SHA-256 of the body; the body is empty here.
+      - name: Smoke test BFF
+        if: ${{ inputs.mode == 'deploy' }}
+        env:
+          WEBSITE_URL: ${{ steps.publish.outputs.website_url }}
+          DISTRIBUTION_DOMAIN: ${{ steps.publish.outputs.distribution_domain }}
+        run: |
+          # Same routing as the page smoke test: reachable before the DNS repository applies the alias.
+          if [ -z "$DISTRIBUTION_DOMAIN" ] || [ -z "$WEBSITE_URL" ]; then
+            echo "::error::The website URL or the distribution domain output is empty; cannot run the smoke test"
+            exit 1
+          fi
+          WEB_HOST="${WEBSITE_URL#https://}"
+          EMPTY_SHA256=$(printf '' | sha256sum | cut -d' ' -f1)
+          for attempt in $(seq 1 10); do
+            RESULT=$(curl -sS --connect-to "$WEB_HOST:443:$DISTRIBUTION_DOMAIN:443" --retry 10 --retry-delay 15 --retry-all-errors \
+              -o /dev/null -w '%{http_code} %{content_type}' \
+              -X POST "$WEBSITE_URL/auth/refresh" \
+              -H "Content-Type: application/json" \
+              -H "X-Requested-With: XMLHttpRequest" \
+              -H "Origin: $WEBSITE_URL" \
+              -H "x-amz-content-sha256: $EMPTY_SHA256") || RESULT="curl-failed"
+            case "$RESULT" in
+              "401 application/json"*)
+                echo "BFF smoke test passed: $WEBSITE_URL/auth/refresh answered $RESULT"
+                exit 0
+                ;;
+            esac
+            echo "Attempt $attempt: got '$RESULT', expected '401 application/json'; retrying in 15 seconds"
+            sleep 15
+          done
+          echo "::error::POST /auth/refresh did not answer 401 with a JSON body"
+          exit 1

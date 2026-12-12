@@ -1,0 +1,324 @@
+name: CI
+
+# Quality gates. Runs on every pull request of the gitflow branches and is reused by the
+# deploy workflows, so nothing is applied unless the same checks pass on the pushed commit.
+on:
+  pull_request:
+    branches:
+      - develop
+      - main
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A direct pull request run shares one group per ref, so a newer push to the PR cancels the older
+# run. Every other run (a call through workflow_call, where github.workflow is the name of the
+# caller) gets its own group from the run id: it never waits for, never replaces and is never
+# cancelled by another run, so no pending deploy run is dropped. The literal workflow name below
+# must follow a rename of this file's `name:`; if it does not, PR runs simply stop cancelling.
+concurrency:
+  group: ${{ github.workflow == 'CI' && github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || format('ci-run-{0}-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FLUTTER_VERSION: "3.47.5"
+  TERRAFORM_VERSION: "1.16.2"
+  TERRAGRUNT_VERSION: "1.1.5"
+  PYTHON_VERSION: "3.14"
+  CFN_LINT_VERSION: "1.48.1"
+  SAM_CLI_VERSION: "1.158.0"
+  CHECKOV_VERSION: "3.3.17"
+  ACTIONLINT_VERSION: "1.7.12"
+  ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+
+jobs:
+  flutter:
+    name: Flutter (analyze, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/calculator_app
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      - name: Build Web
+        run: flutter build web --release --no-web-resources-cdn
+
+  auth-bff:
+    name: Auth BFF (ruff, mypy, import-linter, pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/auth_bff
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: src/auth_bff/requirements-dev.txt
+
+      - name: Install Dependencies
+        run: |
+          pip install -r requirements-dev.txt
+          pip install --no-deps -e .
+
+      - name: Ruff Lint
+        run: ruff check .
+
+      - name: Ruff Format
+        run: ruff format --check .
+
+      - name: Mypy
+        run: mypy src handler.py
+
+      - name: Import Linter
+        run: lint-imports
+
+      - name: Test
+        run: pytest
+
+  iac:
+    name: IaC (format and team standards)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup IaC Tooling
+        uses: ./.github/actions/setup-iac
+        with:
+          terraform-version: ${{ env.TERRAFORM_VERSION }}
+          terragrunt-version: ${{ env.TERRAGRUNT_VERSION }}
+
+      - name: Terraform Format
+        run: terraform fmt -check -recursive modules
+
+      - name: Terragrunt HCL Format
+        working-directory: environments
+        run: terragrunt hcl fmt --check
+
+      - name: Validate mandatory tags in root.hcl
+        working-directory: environments
+        run: |
+          REPO_NAME="${{ github.event.repository.name }}"
+          for key in team-owner project-name app-name repo-name env-type; do
+            if ! grep -qE "^\s*\"$key\"\s*=" root.hcl; then
+              echo "::error file=environments/root.hcl::Mandatory tag '$key' is missing from mandatory_tags"
+              exit 1
+            fi
+          done
+          if ! grep -qE "\"repo-name\"\s*=\s*\"$REPO_NAME\"" root.hcl; then
+            echo "::error file=environments/root.hcl::Tag 'repo-name' does not match the repository name ($REPO_NAME)"
+            exit 1
+          fi
+          echo "Mandatory tags present; repo-name = $REPO_NAME"
+
+      - name: Validate S3 remote state
+        working-directory: environments
+        run: |
+          if ! grep -qE '^\s*backend\s*=\s*"s3"' root.hcl; then
+            echo "::error file=environments/root.hcl::The S3 remote_state backend is missing or commented out"
+            exit 1
+          fi
+          echo "S3 remote state configured"
+
+      # The patterns, exclusions and negative test of this step live in the script it runs (spec 010, requirement 2).
+      - name: No Route 53
+        run: bash scripts/ci/no_route53.sh
+
+      # Account ids, ARN values and bucket names stay out of versioned files; the script holds the rules,
+      # the exclusions and its own negative test.
+      - name: No identifiers
+        run: bash scripts/ci/no_identifiers.sh
+
+      # The release is pinned and its tarball is checked against the literal SHA-256 pinned in ACTIONLINT_SHA256 before use.
+      # shellcheck is preinstalled on the runner and actionlint runs it on every `run:` block.
+      - name: actionlint (with shellcheck)
+        run: |
+          set -euo pipefail
+          bash scripts/ci/install_actionlint.sh "$ACTIONLINT_VERSION" "$ACTIONLINT_SHA256" "$RUNNER_TEMP/actionlint"
+          "$RUNNER_TEMP/actionlint/actionlint" -color
+
+  terraform-validate:
+    name: Terraform (validate, no credentials)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup IaC Tooling
+        uses: ./.github/actions/setup-iac
+        with:
+          terraform-version: ${{ env.TERRAFORM_VERSION }}
+          terragrunt-version: ${{ env.TERRAGRUNT_VERSION }}
+
+      - name: Validate Modules
+        run: |
+          set -euo pipefail
+          for module in auth auth-bff; do
+            echo "::group::terraform validate modules/$module"
+            terraform -chdir="modules/$module" init -backend=false -input=false
+            terraform -chdir="modules/$module" validate
+            echo "::endgroup::"
+          done
+
+      # The cert module declares the aws.us_east_1 alias, so it is validated through a throwaway
+      # root in RUNNER_TEMP that passes both providers. No credentials are used: validate never
+      # calls AWS.
+      - name: Validate Certificate Module
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/validate-cert"
+          mkdir -p "$root"
+          cat > "$root/main.tf" <<EOF
+          provider "aws" {
+            region = "eu-west-1"
+          }
+
+          provider "aws" {
+            alias  = "us_east_1"
+            region = "us-east-1"
+          }
+
+          module "cert" {
+            source = "$GITHUB_WORKSPACE/modules/cert"
+            providers = {
+              aws           = aws
+              aws.us_east_1 = aws.us_east_1
+            }
+            context     = "validate"
+            env_type    = "dev"
+            domain_name = "app.example.com"
+            alert_email = "ops@example.com"
+          }
+          EOF
+          terraform -chdir="$root" init -backend=false -input=false
+          terraform -chdir="$root" validate
+
+      # The frontend module takes the certificate ARN as input (no DNS and no us-east-1 resource), so
+      # its throwaway root needs only the default provider.
+      - name: Validate Frontend Module
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/validate-frontend"
+          mkdir -p "$root"
+          cat > "$root/main.tf" <<EOF
+          provider "aws" {
+            region = "eu-west-1"
+          }
+
+          module "frontend" {
+            source = "$GITHUB_WORKSPACE/modules/frontend"
+            context                 = "validate"
+            env_type                = "dev"
+            domain_name             = "app.example.com"
+            certificate_arn         = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+            bff_function_name       = "validate"
+            bff_function_url_domain = "abc123.lambda-url.us-east-2.on.aws"
+          }
+          EOF
+          terraform -chdir="$root" init -backend=false -input=false
+          terraform -chdir="$root" validate
+
+  # Runs on every run. Tools are pinned and
+  # installed in a venv. Checkov reads the skips declared in each resource Metadata.
+  cloudformation-lint:
+    name: CloudFormation (cfn-lint, sam validate, checkov)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Pinned Tools
+        run: |
+          # Separate venvs: checkov pins boto3==1.35.x and aws-sam-cli pins boto3[crt]==1.42.x,
+          # so they cannot be resolved together.
+          python -m venv "$RUNNER_TEMP/cfn-venv"
+          "$RUNNER_TEMP/cfn-venv/bin/python" -m pip install --disable-pip-version-check \
+            "cfn-lint==${CFN_LINT_VERSION}" "aws-sam-cli==${SAM_CLI_VERSION}"
+          python -m venv "$RUNNER_TEMP/checkov-venv"
+          "$RUNNER_TEMP/checkov-venv/bin/python" -m pip install --disable-pip-version-check \
+            "checkov==${CHECKOV_VERSION}"
+          echo "$RUNNER_TEMP/cfn-venv/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/checkov-venv/bin" >> "$GITHUB_PATH"
+
+      # The certificate template lives in us-east-1 (CloudFront); the others in us-east-2.
+      - name: cfn-lint
+        run: |
+          set -euo pipefail
+          cfn-lint --regions us-east-1 -- templates/cert.yaml
+          args=()
+          for template in templates/*.yaml; do
+            [ "$template" = templates/cert.yaml ] || args+=("$template")
+          done
+          cfn-lint --regions us-east-2 -- "${args[@]}"
+
+      - name: SAM Validate (lint)
+        run: sam validate --lint --region us-east-2 --template-file templates/auth-bff.yaml
+
+      # Builds the root template and its nested functions in the runner only: no upload, no credentials.
+      - name: SAM Build (root template)
+        run: sam build --template-file templates/root.yaml --build-dir "$RUNNER_TEMP/sam-build"
+
+      - name: Checkov
+        run: checkov -d templates --framework cloudformation --compact --quiet
+
+  # Deploy and guard scripts of the CloudFormation path. Runs on every run.
+  # Tests use fake AWS clients: no credentials and no network.
+  scripts:
+    name: Deploy scripts (ruff, mypy, pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: scripts/requirements-dev.txt
+
+      - name: Install Dependencies
+        run: pip install -r scripts/requirements-dev.txt
+
+      - name: Ruff Lint
+        run: ruff check scripts
+
+      - name: Ruff Format
+        run: ruff format --check scripts
+
+      - name: Mypy
+        run: mypy --config-file scripts/pyproject.toml scripts
+
+      - name: Test
+        run: pytest scripts/tests

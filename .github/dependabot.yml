@@ -1,0 +1,71 @@
+version: 2
+multi-ecosystem-groups:
+  weekly:
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Panama
+    open-pull-requests-limit: 1
+    commit-message:
+      prefix: deps
+updates:
+  # Flutter/Dart packages of the web app.
+  - package-ecosystem: pub
+    directories:
+      - /src/calculator_app
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+
+  # Python development dependencies of the auth BFF (pinned in requirements-dev.txt).
+  # Test and lint tooling of the deploy scripts and diagram builders (scripts/requirements-dev.txt).
+  # Browser driver of the recorded end-to-end run (scripts/e2e/requirements-e2e.txt).
+  - package-ecosystem: pip
+    directories:
+      - /src/auth_bff
+      - /scripts
+      - /scripts/e2e
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+
+  # Actions are pinned by commit SHA: Dependabot bumps the SHA and the version comment.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/setup-iac
+    exclude-paths:
+      - .github/workflows/security-scan.yml
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - '*'
+
+  # Provider constraints of the Terraform modules.
+  - package-ecosystem: terraform
+    directories:
+      - /modules/*
+    patterns:
+      - '*'
+    multi-ecosystem-group: weekly
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - '*'

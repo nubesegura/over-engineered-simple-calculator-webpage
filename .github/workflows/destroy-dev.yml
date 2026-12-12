@@ -1,0 +1,170 @@
+name: Destroy DEV
+
+# Manual teardown of the dev environment of this repository. There are no approvers (single-user
+# organization), so the safety is inside the workflow:
+#   1. mode "plan" is the default: it only shows what would be destroyed, nothing is touched;
+#   2. mode "destroy" needs the repository name typed in "confirm";
+#   3. it runs only from develop (the dev branch) with the dev GitHub environment and the dev AWS account
+#      (the front checks of the composite action: branch, configuration, OIDC, account, read-only checks);
+#   4. there is no destroy workflow for prod.
+# IAC_TOOL=terraform fails in the first step (spec 010: CloudFormation only); an environment owned by Terraform
+# is refused by the owner guard (detect). scripts/cfn_deploy.py deletes the root stack (nested stacks included), then the
+# certificate stack, then the DNS contract parameters of this repository (webpage sub-path only). The objects in
+# the shared packaging bucket are not touched. Teardown order across the repositories:
+# backends (ecs, sls), then the web page, then shared-resources (certificate and DNS of the API).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "plan = show what would be destroyed (default); destroy = destroy it"
+        type: choice
+        options:
+          - plan
+          - destroy
+        default: plan
+      confirm:
+        description: "Only for mode destroy: type the name of this repository"
+        type: string
+        required: false
+
+permissions:
+  id-token: write # Required for requesting the JWT for AWS OIDC
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  destroy:
+    name: Destroy dev
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 120
+    # Never run a destroy, a deployment and a certificate run against the same environment at once.
+    concurrency:
+      group: iac-dev
+      cancel-in-progress: false
+    env:
+      IAC_TOOL: ${{ vars.IAC_TOOL || 'cloudformation' }}
+    steps:
+      - name: Reject the Terraform path
+        run: |
+          case "$IAC_TOOL" in
+            cloudformation) echo "IaC tool: $IAC_TOOL" ;;
+            terraform)
+              echo "::error::IAC_TOOL=terraform is not supported by this workflow (spec 010): the repository deploys with CloudFormation only. Terraform is validated offline in CI. Set IAC_TOOL to cloudformation or remove the variable"
+              exit 1
+              ;;
+            *)
+              echo "::error::Variable IAC_TOOL must be 'cloudformation' (got '$IAC_TOOL')"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate the request
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM: ${{ inputs.confirm }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/develop" ]; then
+            echo "::error::Only the develop branch can destroy the dev environment (got $GITHUB_REF)"
+            exit 1
+          fi
+          if [ "$MODE" = "destroy" ] && [ "$CONFIRM" != "$REPO_NAME" ]; then
+            echo "::error::To destroy, type the repository name ($REPO_NAME) in the 'confirm' input"
+            exit 1
+          fi
+          echo "Mode: $MODE"
+
+      # Installs run before the AWS credentials exist, so no package code sees them.
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: scripts/requirements-dev.txt
+
+      - name: Install script dependencies
+        run: pip install -r scripts/requirements-dev.txt
+
+      # Branch, configuration, OIDC, account check and the read-only front checks, shared with the deploy and
+      # certificate workflows (no bucket check: nothing is packaged here).
+      - name: Front checks
+        uses: ./.github/actions/front-checks
+        with:
+          environment: dev
+          role-arn: ${{ secrets.ROLE_ARN }}
+          account-id: ${{ secrets.AWS_ACCOUNT_ID }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Owner guard: the environment is destroyed with the tool that created it, whatever IAC_TOOL says.
+      # Read-only. Stops when both tools own resources or the owner cannot be read (fail closed).
+      - name: Detect the owning tool
+        id: owner
+        run: |
+          set +e
+          python scripts/iac_owner_guard.py detect --env dev > "$RUNNER_TEMP/owner.txt"
+          rc=$?
+          set -e
+          case "$rc" in
+            0) ;;
+            3) echo "::error::Both Terraform and CloudFormation own resources in dev (inconsistent). Fix by hand"; exit 3 ;;
+            *) echo "::error::The owner of dev could not be determined (exit $rc); nothing was changed"; exit "$rc" ;;
+          esac
+          OWNER=$(sed -n 's/^owner=//p' "$RUNNER_TEMP/owner.txt" | tail -n 1)
+          case "$OWNER" in
+            cloudformation | none) ;;
+            terraform) echo "::error::Terraform owns resources in dev; this workflow supports CloudFormation only (spec 010). Destroy them by hand with Terragrunt"; exit 5 ;;
+            *) echo "::error::Unexpected owner answer"; exit 4 ;;
+          esac
+          echo "Owning tool of dev: $OWNER"
+          echo "owner=$OWNER" >> "$GITHUB_OUTPUT"
+
+      - name: Nothing to destroy
+        if: ${{ steps.owner.outputs.owner == 'none' }}
+        run: echo "::notice::Neither tool owns stacks in dev. Only the contract and secret cleanup and the leftover check run (mode destroy)."
+
+      # ---- cloudformation path -----------------------------------------------------
+      # Mode plan lists the root stack, its nested stacks, the certificate stack, the user count and the contract
+      # parameter names, and changes nothing. Mode destroy empties the web bucket, deletes the root stack and then
+      # the certificate stack, force-deletes a client secret left pending deletion and deletes the DNS contract
+      # parameters of this repository last. It also runs when no tool owns stacks any more (owner none), so a
+      # rerun can finish the contract and secret cleanup after a failed run. It prints the user count itself.
+      - name: CloudFormation destroy (plan or destroy)
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -o pipefail
+          python scripts/cfn_deploy.py destroy --env dev --mode "$MODE" 2>&1 | tee "$RUNNER_TEMP/cfn-destroy.txt"
+          {
+            echo "### Destroy DEV (cloudformation, mode: $MODE)"
+            echo '```'
+            cat "$RUNNER_TEMP/cfn-destroy.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$MODE" != "destroy" ]; then
+            echo "Nothing was destroyed. To destroy, run this workflow again with mode destroy and the repository name in confirm."
+          fi
+
+      # Read-only. Lists what the destroy left behind (tagged resources plus untagged kinds). Deletes can lag in the
+      # tagging index, so it is retried; tombstones (INACTIVE ECS items, deleted NAT gateways) do not count.
+      # After a CloudFormation destroy a secret still pending deletion is a failure (--strict-secrets).
+      - name: Verify nothing is left behind
+        if: ${{ inputs.mode == 'destroy' }}
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          set +e
+          python scripts/post_destroy_check.py --repo-name "${GITHUB_REPOSITORY#*/}" --env dev --retries 4 --wait 60 --strict-secrets | tee "$RUNNER_TEMP/post-destroy.txt"
+          rc=${PIPESTATUS[0]}
+          {
+            echo "### Post-destroy check"
+            echo '```'
+            cat "$RUNNER_TEMP/post-destroy.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"

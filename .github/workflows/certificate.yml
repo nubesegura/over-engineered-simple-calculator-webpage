@@ -1,0 +1,121 @@
+name: Certificate (reusable)
+
+# Requests (or finds) the CloudFront certificate of one environment in us-east-1, publishes its
+# validation record as the `validation` kind of the DNS contract and waits for the certificate to be
+# issued. A first run ends red on purpose: the DNS repository must apply the record, then the
+# workflow is run again. IAC_TOOL must be "cloudformation" (default: scripts/cert_stack.py); "terraform" fails in the
+# first step, before any credential or AWS call (spec 010: CloudFormation only). The GitHub environment of the same name provides the
+# secrets and variables; the callers pass the secrets with `secrets: inherit`. Called by certificate-dev.yml and
+# certificate-prod.yml.
+#
+# Temporary owner switch: when the repository variable RUN_CI_ON_GITHUB is `false` the job is skipped.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: Target environment (dev or prod); also the GitHub environment name
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+
+jobs:
+  certificate:
+    name: Certificate ${{ inputs.environment }}
+    if: vars.RUN_CI_ON_GITHUB != 'false'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 60
+    # Same group as deploy and destroy: never two operations on one environment at once.
+    concurrency:
+      group: iac-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      id-token: write # Required for requesting the JWT for AWS OIDC
+      contents: read # Required for actions/checkout
+    env:
+      IAC_TOOL: ${{ vars.IAC_TOOL || 'cloudformation' }}
+    steps:
+      - name: Reject the Terraform path
+        run: |
+          case "$IAC_TOOL" in
+            cloudformation) echo "IaC tool: $IAC_TOOL" ;;
+            terraform)
+              echo "::error::IAC_TOOL=terraform is not supported by this workflow (spec 010): the repository deploys with CloudFormation only. Terraform is validated offline in CI. Set IAC_TOOL to cloudformation or remove the variable"
+              exit 1
+              ;;
+            *)
+              echo "::error::Variable IAC_TOOL must be 'cloudformation' (got '$IAC_TOOL')"
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Installs run before the AWS credentials exist, so no package code sees them.
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: scripts/requirements-dev.txt
+
+      - name: Install script dependencies
+        run: pip install -r scripts/requirements-dev.txt
+
+      # Branch, configuration, OIDC (one hour), account check and the read-only front checks
+      # (no bucket check: the certificate stack is never packaged).
+      - name: Front checks
+        uses: ./.github/actions/front-checks
+        with:
+          environment: ${{ inputs.environment }}
+          role-arn: ${{ secrets.ROLE_ARN }}
+          account-id: ${{ secrets.AWS_ACCOUNT_ID }}
+          aws-region: ${{ vars.AWS_REGION }}
+          support-email-set: ${{ secrets.SUPPORT_EMAIL != '' }}
+
+      # First action against the environment: stops when it is owned by the other tool, by both,
+      # or when the owner cannot be read (fail closed). Read-only.
+      - name: Owner guard
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          set +e
+          python scripts/iac_owner_guard.py check --env "$TARGET"
+          rc=$?
+          set -e
+          case "$rc" in
+            0) echo "Owner guard: '$TARGET' is free or already owned by $IAC_TOOL" ;;
+            2) echo "::error::'$TARGET' is owned by the other IaC tool. Destroy it with that tool first" ;;
+            3) echo "::error::Both Terraform and CloudFormation own resources in '$TARGET' (inconsistent). Fix by hand before running this workflow" ;;
+            *) echo "::error::The owner of '$TARGET' could not be determined (exit $rc); nothing was changed" ;;
+          esac
+          exit "$rc"
+
+      # ---- cloudformation path -----------------------------------------------------
+      # Ends red (exit 1) until the record is in public DNS and ACM has issued the certificate;
+      # the job summary then shows the contract table and the hash.
+      - name: Certificate stack
+        env:
+          TARGET: ${{ inputs.environment }}
+          SUPPORT_EMAIL: ${{ secrets.SUPPORT_EMAIL }}
+          CERT_WAIT_MINUTES: ${{ vars.CERT_WAIT_MINUTES || '45' }}
+        run: |
+          python scripts/cert_stack.py run --env "$TARGET" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --artifact "$RUNNER_TEMP/dns-contract-validation.json"
+
+      # The document holds names and targets of public DNS records only (the builder refuses account ids).
+      - name: Upload the contract document
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dns-contract-validation-${{ inputs.environment }}
+          path: ${{ runner.temp }}/dns-contract-validation.json
+          if-no-files-found: ignore
+          retention-days: 7
