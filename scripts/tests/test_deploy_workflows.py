@@ -86,7 +86,7 @@ def test_the_mode_validation_step_closes_the_value_set_and_restricts_the_other_m
     validation = step(read("deploy.yml"), "Validate the mode")
     assert "MODE: ${{ inputs.mode }}" in validation
     assert "deploy) ;;" in validation
-    assert "review-only | evidence)" in validation
+    assert "review-only | evidence | check-nested-policy)" in validation
     assert 'if [ "$TARGET" != "dev" ]; then' in validation
     assert "IAC_TOOL" not in validation
     assert "exit 1" in validation.split("*)")[1]

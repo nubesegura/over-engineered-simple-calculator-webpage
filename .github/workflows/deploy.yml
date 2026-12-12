@@ -9,7 +9,9 @@ name: Deploy (reusable)
 # when the environment belongs to the other tool. Called by deploy-dev.yml and deploy-prod.yml;
 # the GitHub environment of the same name provides the secrets/variables and, for prod, the
 # manual approval gate. The input mode (cloudformation, dev only) is "deploy" (default), "review-only"
-# (change set and guard, nothing executed) or "evidence" (review-only with the OD10-1 evidence).
+# (change set and guard, nothing executed), "evidence" (review-only with the OD10-1 evidence) or
+# "check-nested-policy" (spec 010 task 6.6: sets the prod nested stack policies on the dev nested stacks with
+# this deploy role, reads them back and restores allow-all; no build, publish or smoke test).
 on:
   workflow_call:
     inputs:
@@ -18,7 +20,7 @@ on:
         required: true
         type: string
       mode:
-        description: "deploy (default), review-only or evidence (dev only, cloudformation only)"
+        description: "deploy (default), review-only, evidence or check-nested-policy (dev only, cloudformation only)"
         required: false
         type: string
         default: deploy
@@ -71,14 +73,14 @@ jobs:
         run: |
           case "$MODE" in
             deploy) ;;
-            review-only | evidence)
+            review-only | evidence | check-nested-policy)
               if [ "$TARGET" != "dev" ]; then
                 echo "::error::Mode '$MODE' exists for dev only"
                 exit 1
               fi
               ;;
             *)
-              echo "::error::Mode must be deploy, review-only or evidence (got '$MODE')"
+              echo "::error::Mode must be deploy, review-only, evidence or check-nested-policy (got '$MODE')"
               exit 1
               ;;
           esac
@@ -130,6 +132,7 @@ jobs:
       # SAM CLI pins its own boto3, so it lives in a separate venv and only the sam executable is
       # put on PATH (scripts/cfn_deploy.py keeps the boto3 of requirements-dev.txt).
       - name: Setup SAM CLI
+        if: ${{ inputs.mode != 'check-nested-policy' }}
         run: |
           python -m venv "$RUNNER_TEMP/sam-venv"
           "$RUNNER_TEMP/sam-venv/bin/python" -m pip install --disable-pip-version-check "aws-sam-cli==${SAM_CLI_VERSION}"
@@ -176,6 +179,7 @@ jobs:
       # repository"; the contract document is uploaded below.
       - name: CloudFormation deploy
         id: cfn
+        if: ${{ inputs.mode != 'check-nested-policy' }}
         env:
           TARGET: ${{ inputs.environment }}
           MODE: ${{ inputs.mode }}
@@ -191,9 +195,37 @@ jobs:
           if [ "$MODE" = "evidence" ]; then FLAGS+=(--evidence); fi
           python scripts/cfn_deploy.py deploy --env "$TARGET" "${FLAGS[@]}" 2>&1 | tee "$RUNNER_TEMP/cfn-deploy.txt"
 
+      # Dev only. Sets the prod nested stack policies on the dev nested stacks with the deploy role (the same role
+      # prod uses), reads them back and restores allow-all. A refusal is the accepted deviation AD-P1 (a warning, not
+      # a failure); the outcome per nested stack goes to the job summary. The restore runs only after a successful set.
+      - name: Check the nested stack policies
+        if: ${{ inputs.mode == 'check-nested-policy' }}
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          set -o pipefail
+          python scripts/cfn_deploy.py check-nested-policy --env "$TARGET" 2>&1 | tee "$RUNNER_TEMP/nested-policy.txt"
+
+      - name: Nested policy summary
+        if: ${{ always() && inputs.mode == 'check-nested-policy' }}
+        env:
+          TARGET: ${{ inputs.environment }}
+        run: |
+          {
+            echo "### Nested stack policy check ($TARGET)"
+            echo
+            echo '```'
+            if [ -s "$RUNNER_TEMP/nested-policy.txt" ]; then
+              grep -E '^::(error|warning)::|nested stack policy was set and read back|nested stack policy attached and read back' "$RUNNER_TEMP/nested-policy.txt" || echo "(no policy lines in the output)"
+            else
+              echo "(the check produced no output)"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # Names and targets of public DNS records only (the builder refuses account ids).
       - name: Upload the contract document
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.mode != 'check-nested-policy' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dns-contract-alias-${{ inputs.environment }}

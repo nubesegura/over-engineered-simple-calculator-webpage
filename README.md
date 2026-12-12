@@ -203,6 +203,7 @@ python scripts/cfn_deploy.py deploy --env dev                         # needs SA
 python scripts/cfn_deploy.py deploy --env dev --recover-rollback      # dev only: delete a stack left in ROLLBACK_COMPLETE first
 python scripts/cfn_deploy.py deploy --env dev --parameters-env prod --review-only   # rehearse prod values (see docs/technical.md)
 python scripts/cfn_deploy.py output --env dev --unit frontend --key <output name>
+python scripts/cfn_deploy.py check-nested-policy --env dev            # dev only; also the Deploy DEV mode check-nested-policy (OIDC role)
 python scripts/cfn_deploy.py destroy --env dev --mode plan            # dev only; use --mode destroy to delete
 ```
 

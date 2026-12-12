@@ -1424,7 +1424,7 @@ def test_nested_policy_check_sets_the_prod_policies_reads_them_back_and_restores
     assert world.stack("root") not in world.east2.policies
 
 
-def test_nested_policy_check_reports_a_refusal_and_still_restores(
+def test_nested_policy_check_reports_a_refusal_and_continues_with_the_next_stack(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     world.deploy_root_now()
@@ -1433,7 +1433,8 @@ def test_nested_policy_check_reports_a_refusal_and_still_restores(
     world.deployer().check_nested_policy()
     out = capsys.readouterr().out
     assert "AD-P1 applies" in out and "AuthStack" in out
-    assert json.loads(world.east2.policies[auth]) == ALLOW_ALL
+    assert auth not in world.east2.policies
+    assert json.loads(world.east2.policies[world.nested_physical("FrontendStack")]) == ALLOW_ALL
 
 
 def test_nested_policy_check_with_a_policy_that_is_not_kept_is_ad_p1_and_restores(
@@ -1448,13 +1449,21 @@ def test_nested_policy_check_with_a_policy_that_is_not_kept_is_ad_p1_and_restore
     assert json.loads(world.east2.policies[frontend]) == ALLOW_ALL
 
 
-@pytest.mark.parametrize("error", NESTED_POLICY_FAILURES, ids=lambda e: type(e).__name__)
-def test_nested_policy_check_fails_on_an_error_that_is_not_the_refusal_and_still_restores(
-    world: World, error: Exception, capsys: pytest.CaptureFixture[str]
+def test_nested_policy_check_with_an_unsure_set_tries_the_restore_and_names_the_stack(
+    world: World,
 ) -> None:
     world.deploy_root_now()
     auth = world.nested_physical("AuthStack")
-    world.east2.policy_errors = {auth: error}
+    world.east2.policy_errors = {auth: BotoCoreError()}
+    with pytest.raises(cfn_deploy.DeployError, match="AuthStack.*by hand") as exc:
+        world.deployer().check_nested_policy()
+    assert "stack policy" in str(exc.value)
+
+
+def test_nested_policy_check_with_an_unsure_set_restores_when_it_can(world: World) -> None:
+    world.deploy_root_now()
+    auth = world.nested_physical("AuthStack")
+    world.east2.policy_errors = {auth: BotoCoreError()}
     original = world.east2.set_stack_policy
     attempts: list[str] = []
 
@@ -1465,18 +1474,71 @@ def test_nested_policy_check_fails_on_an_error_that_is_not_the_refusal_and_still
         return original(StackName, StackPolicyBody)
 
     world.east2.set_stack_policy = set_policy  # type: ignore[method-assign]
-    with pytest.raises(cfn_deploy.DeployError, match="AuthStack"):
+    with pytest.raises(cfn_deploy.DeployError, match="AuthStack: nested stack policy failed"):
         world.deployer().check_nested_policy()
-    assert "AD-P1" not in capsys.readouterr().out
     assert json.loads(world.east2.policies[auth]) == ALLOW_ALL
+
+
+@pytest.mark.parametrize(
+    "error", [e for e in NESTED_POLICY_FAILURES if isinstance(e, ClientError)], ids=str
+)
+def test_nested_policy_check_fails_on_an_error_that_is_not_the_refusal_without_a_restore(
+    world: World, error: Exception, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.deploy_root_now()
+    auth = world.nested_physical("AuthStack")
+    world.east2.policy_errors = {auth: error}
+    with pytest.raises(cfn_deploy.DeployError, match="AuthStack") as exc:
+        world.deployer().check_nested_policy()
+    assert "restored" not in str(exc.value)
+    assert "AD-P1" not in capsys.readouterr().out
+    assert auth not in world.east2.policies
     assert world.nested_physical("FrontendStack") not in world.east2.policies
 
 
-def test_nested_policy_that_cannot_be_restored_is_an_error(world: World) -> None:
+def test_nested_policy_that_was_set_and_cannot_be_restored_is_an_error(world: World) -> None:
     world.deploy_root_now()
-    world.east2.refused_policies = {world.nested_physical("AuthStack")}
+    auth = world.nested_physical("AuthStack")
+    original = world.east2.set_stack_policy
+    attempts: list[str] = []
+
+    def set_policy(StackName: str, StackPolicyBody: str) -> dict[str, Any]:
+        attempts.append(StackName)
+        if len(attempts) == 2:
+            raise client_error("AccessDenied", "denied", "SetStackPolicy")
+        return original(StackName, StackPolicyBody)
+
+    world.east2.set_stack_policy = set_policy  # type: ignore[method-assign]
     with pytest.raises(cfn_deploy.DeployError, match="could not be restored"):
         world.deployer().check_nested_policy()
+    assert attempts == [auth, auth]
+
+
+def test_nested_policy_check_with_a_refusal_changes_nothing_and_does_not_restore(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.deploy_root_now()
+    auth = world.nested_physical("AuthStack")
+    world.east2.refused_policies = {auth}
+    world.deployer().check_nested_policy()
+    out = capsys.readouterr().out
+    assert "AD-P1 applies" in out and "AuthStack" in out
+    assert ("set_stack_policy", auth) not in world.log
+    assert auth not in world.east2.policies
+    assert json.loads(world.east2.policies[world.nested_physical("FrontendStack")]) == ALLOW_ALL
+
+
+def test_nested_policy_check_denied_set_reports_the_denial_not_a_failed_restore(
+    world: World,
+) -> None:
+    world.deploy_root_now()
+    auth = world.nested_physical("AuthStack")
+    world.east2.policy_errors = {auth: client_error("AccessDenied", "denied", "SetStackPolicy")}
+    with pytest.raises(cfn_deploy.DeployError, match="AuthStack: nested stack policy failed") as e:
+        world.deployer().check_nested_policy()
+    assert "restored" not in str(e.value) and "by hand" not in str(e.value)
+    assert ("set_stack_policy", auth) not in world.log
+    assert auth not in world.east2.policies
 
 
 def test_nested_policy_check_is_dev_only_and_needs_a_deployed_root() -> None:

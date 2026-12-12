@@ -60,15 +60,18 @@ def dep(
     gate: bool = False,
     prod: bool = False,
     review: bool = False,
+    check: bool = False,
 ) -> list[dict[str, Any]]:
     """The three parts of the deploy job of deploy.yml, after every CI job. part/at = where it fails.
 
     review = mode review-only or evidence (dev): the change set is guarded, never executed.
+    check = mode check-nested-policy (dev): only the nested stack policy check runs.
     """
     out: list[dict[str, Any]] = []
     prev = list(CI_IDS)
     dead = blocked or gate
-    skips = {"guard": [], "iac": [5, 6, 7] if review else [] if prod else [6], "web": []}
+    iac = [0, 1, 2, 3, 4, 5, 6, 8] if check else [4, 5, 6, 7] if review else [7] if prod else [5, 7]
+    skips = {"guard": [5] if check else [], "iac": iac, "web": []}
     for n in ("guard", "iac", "web"):
         d: dict[str, Any] = {"id": "d" + n, "stage": "d_" + n, "lane": 0, "after": prev, "via": via}
         if skips[n]:
@@ -85,7 +88,7 @@ def dep(
             d.update(outcome="failed", failAt=at, note=note)
             d.pop("skip", None)
             dead = True
-        elif n == "web" and review:
+        elif n == "web" and (review or check):
             d.update(outcome="skipped", note="Skipped: every step needs mode deploy.")
         out.append(d)
         prev = [d["id"]]
@@ -371,6 +374,14 @@ dv(
     inputs=["mode = review-only or evidence", CFN_IN.format(env="dev")],
 )
 dv(
+    "dev-nested-policy",
+    "Manual run, nested policy check",
+    "Run workflow on develop with mode check-nested-policy; the dev root stack is deployed. No SAM setup, no change set, no build.",
+    "Green: each prod nested stack policy is set on its dev nested stack, read back and replaced by allow-all again; a refusal is a warning (AD-P1). The job summary lists the outcome per nested stack.",
+    ci(DEV) + dep(DEV, check=True),
+    inputs=["mode = check-nested-policy", CFN_IN.format(env="dev")],
+)
+dv(
     "dev-cert",
     "Certificate not issued",
     "Deploy DEV before Certificate DEV ran green: the certificate stack is missing, or its certificate is not ISSUED or not for the web domain.",
@@ -464,7 +475,7 @@ dv(
     "Change set refused",
     "The root change set or one of its nested change sets would replace or remove a resource (or import, or an unknown action).",
     "Red. The refused change set is printed and deleted; nothing was executed.",
-    ci(DEV) + dep(DEV, part="iac", at=4, note="cfn_guard.py refuses it; no exception list exists."),
+    ci(DEV) + dep(DEV, part="iac", at=3, note="cfn_guard.py refuses it; no exception list exists."),
 )
 dv(
     "dev-recover",
@@ -969,7 +980,7 @@ ss(
 DATA: dict[str, Any] = {
     "title": "Web page: GitHub Actions pipelines",
     "subtitle": "Ten workflows: CI, Certificate DEV and PROD with the reusable certificate run, Deploy DEV and PROD with the reusable deployment, Destroy DEV, the custom rules scan and the security scan",
-    "asOf": "2026-12-11",
+    "asOf": "2026-12-12",
     "source": ".github/workflows/*.yml, .github/actions/front-checks and setup-iac, and scripts/ (working tree of spec 010); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit c39cd671908760a22695152bf11cb70718078bfc",
     "files": files,
     "stages": stages,
