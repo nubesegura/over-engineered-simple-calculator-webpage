@@ -1,9 +1,12 @@
 """Read-only inventory of the CloudFormation stacks of one environment, without values.
 
-For every stack of templates/stacks.json it lists status, termination protection, whether a stack
-policy is attached, the output keys and the resources (logical ID, type, status). Physical IDs,
-output values and parameters are never included, so the result can go into the closing documentation
-or a post-deploy report.
+For every stack of templates/stacks.json (the root stack and the certificate stack) it lists status,
+termination protection, whether a stack policy is attached, the output keys and the resources
+(logical ID, type, status). The nested stacks of the root are found by their parent (the
+AWS::CloudFormation::Stack resources of the root), never by a name pattern, and listed as
+root/<logical id>. The names of the DNS contract parameters of the webpage sub-path are listed
+too. Physical IDs, output values, parameter values and parameters are never included, so the result
+can go into the closing documentation or a post-deploy report.
 
     python scripts/iac_inventory.py --env dev|prod [--format json|markdown] [--output FILE]
     [--profile P]
@@ -22,6 +25,7 @@ from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+import contract_publisher
 from iac_common import (
     ENVIRONMENTS,
     ClientFactory,
@@ -31,6 +35,8 @@ from iac_common import (
     load_stacks,
     make_client_factory,
 )
+
+STACK_TYPE = "AWS::CloudFormation::Stack"
 
 
 class InventoryError(Exception):
@@ -57,17 +63,30 @@ def stack_resources(client: Any, stack: str) -> list[dict[str, str]]:
             return sorted(resources, key=lambda r: r["logicalId"])
 
 
-def describe_entry(entry: dict[str, Any], factory: ClientFactory) -> dict[str, Any]:
+def stack_name(stack_id: str) -> str:
+    """The name inside a stack id (arn:...:stack/<name>/<uuid>); a bare name stays as it is."""
+    parts = stack_id.split("/")
+    return parts[1] if len(parts) == 3 else stack_id
+
+
+def describe_entry(
+    entry: dict[str, Any],
+    factory: ClientFactory,
+    stack_id: str | None = None,
+    parent: str | None = None,
+) -> dict[str, Any]:
     client = factory("cloudformation", str(entry["region"]))
+    target = stack_id or entry["stack"]
     base: dict[str, Any] = {
         "unit": entry["unit"],
         "stack": entry["stack"],
         "region": entry["region"],
+        "parent": parent,
     }
     try:
-        stack = client.describe_stacks(StackName=entry["stack"])["Stacks"][0]
-        policy = client.get_stack_policy(StackName=entry["stack"])
-        resources = stack_resources(client, entry["stack"])
+        stack = client.describe_stacks(StackName=target)["Stacks"][0]
+        policy = client.get_stack_policy(StackName=target)
+        resources = stack_resources(client, target)
     except ClientError as exc:
         if is_missing_stack(exc):
             return {
@@ -91,15 +110,77 @@ def describe_entry(entry: dict[str, Any], factory: ClientFactory) -> dict[str, A
     }
 
 
+def nested_entries(
+    root: dict[str, Any], described: dict[str, Any], factory: ClientFactory
+) -> list[dict[str, Any]]:
+    """The nested stacks of an existing root, found through its AWS::CloudFormation::Stack
+    resources (the parent link), sorted by logical id."""
+    client = factory("cloudformation", str(root["region"]))
+    try:
+        items = client.list_stack_resources(StackName=root["stack"])["StackResourceSummaries"]
+    except (ClientError, BotoCoreError, KeyError) as exc:
+        label = error_code(exc) if isinstance(exc, ClientError) else type(exc).__name__
+        raise InventoryError(f"cannot read the nested stacks of {root['stack']}: {label}") from exc
+    nested = sorted(
+        (item["LogicalResourceId"], item["PhysicalResourceId"])
+        for item in items
+        if item.get("ResourceType") == STACK_TYPE and item.get("PhysicalResourceId")
+    )
+    return [
+        describe_entry(
+            {
+                "unit": f"{root['unit']}/{logical}",
+                "stack": stack_name(physical),
+                "region": root["region"],
+            },
+            factory,
+            stack_id=physical,
+            parent=described["stack"],
+        )
+        for logical, physical in nested
+    ]
+
+
+def contract_names(env: str, factory: ClientFactory) -> dict[str, Any]:
+    """Names (never values) of the DNS contract parameters under the webpage sub-path."""
+    path = contract_publisher.base_path(env)
+    client = factory("ssm", contract_publisher.SSM_REGION)
+    names: list[str] = []
+    token: str | None = None
+    try:
+        while True:
+            extra = {"NextToken": token} if token else {}
+            page = client.get_parameters_by_path(
+                Path=path, Recursive=True, WithDecryption=False, **extra
+            )
+            names.extend(p["Name"] for p in page.get("Parameters", []))
+            token = page.get("NextToken")
+            if not token:
+                break
+    except ClientError as exc:
+        raise InventoryError(f"cannot read {path}/: {error_code(exc)}") from exc
+    except BotoCoreError as exc:
+        raise InventoryError(f"cannot read {path}/: {type(exc).__name__}") from exc
+    return {"path": path, "parameters": sorted(names)}
+
+
 def build_inventory(env: str, factory: ClientFactory) -> dict[str, Any]:
     _, entries = load_stacks(env)
-    return {"environment": env, "stacks": [describe_entry(entry, factory) for entry in entries]}
+    stacks: list[dict[str, Any]] = []
+    for entry in entries:
+        described = describe_entry(entry, factory)
+        stacks.append(described)
+        if entry["unit"] == "root" and described["status"] != "ABSENT":
+            stacks.extend(nested_entries(entry, described, factory))
+    return {"environment": env, "stacks": stacks, "contract": contract_names(env, factory)}
 
 
 def render_markdown(inventory: dict[str, Any]) -> str:
     lines = [f"## Stack inventory: {inventory['environment']}", ""]
     for stack in inventory["stacks"]:
         lines.append(f"### {stack['stack']} ({stack['region']})")
+        if stack["parent"]:
+            lines.append(f"Nested in {stack['parent']}")
         lines.append(
             f"Status {stack['status']}, termination protection {stack['terminationProtection']},"
             f" stack policy {stack['stackPolicy']}, outputs: "
@@ -112,6 +193,13 @@ def render_markdown(inventory: dict[str, Any]) -> str:
                 f"| {r['logicalId']} | {r['type']} | {r['status']} |" for r in stack["resources"]
             )
             lines.append("")
+    contract = inventory["contract"]
+    lines.append(f"### DNS contract ({contract['path']})")
+    lines.append("")
+    lines.extend(f"- {name}" for name in contract["parameters"])
+    if not contract["parameters"]:
+        lines.append("none")
+    lines.append("")
     return "\n".join(lines)
 
 

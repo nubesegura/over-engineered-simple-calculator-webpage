@@ -29,6 +29,8 @@ env:
   CFN_LINT_VERSION: "1.48.1"
   SAM_CLI_VERSION: "1.158.0"
   CHECKOV_VERSION: "3.3.17"
+  ACTIONLINT_VERSION: "1.7.12"
+  ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
 
 jobs:
   flutter:
@@ -142,6 +144,23 @@ jobs:
           fi
           echo "S3 remote state configured"
 
+      # The patterns, exclusions and negative test of this step live in the script it runs (spec 010, requirement 2).
+      - name: No Route 53
+        run: bash scripts/ci/no_route53.sh
+
+      # Account ids, ARN values and bucket names stay out of versioned files; the script holds the rules,
+      # the exclusions and its own negative test.
+      - name: No identifiers
+        run: bash scripts/ci/no_identifiers.sh
+
+      # The release is pinned and its tarball is checked against the literal SHA-256 pinned in ACTIONLINT_SHA256 before use.
+      # shellcheck is preinstalled on the runner and actionlint runs it on every `run:` block.
+      - name: actionlint (with shellcheck)
+        run: |
+          set -euo pipefail
+          bash scripts/ci/install_actionlint.sh "$ACTIONLINT_VERSION" "$ACTIONLINT_SHA256" "$RUNNER_TEMP/actionlint"
+          "$RUNNER_TEMP/actionlint/actionlint" -color
+
   terraform-validate:
     name: Terraform (validate, no credentials)
     runs-on: ubuntu-latest
@@ -165,13 +184,13 @@ jobs:
             echo "::endgroup::"
           done
 
-      # The frontend module declares the aws.us_east_1 alias, so it is validated through a
-      # throwaway root in RUNNER_TEMP that passes both providers. No credentials are used:
-      # validate never calls AWS.
-      - name: Validate Frontend Module
+      # The cert module declares the aws.us_east_1 alias, so it is validated through a throwaway
+      # root in RUNNER_TEMP that passes both providers. No credentials are used: validate never
+      # calls AWS.
+      - name: Validate Certificate Module
         run: |
           set -euo pipefail
-          root="$RUNNER_TEMP/validate-frontend"
+          root="$RUNNER_TEMP/validate-cert"
           mkdir -p "$root"
           cat > "$root/main.tf" <<EOF
           provider "aws" {
@@ -183,17 +202,39 @@ jobs:
             region = "us-east-1"
           }
 
-          module "frontend" {
-            source = "$GITHUB_WORKSPACE/modules/frontend"
+          module "cert" {
+            source = "$GITHUB_WORKSPACE/modules/cert"
             providers = {
               aws           = aws
               aws.us_east_1 = aws.us_east_1
             }
+            context     = "validate"
+            env_type    = "dev"
+            domain_name = "app.example.com"
+            alert_email = "ops@example.com"
+          }
+          EOF
+          terraform -chdir="$root" init -backend=false -input=false
+          terraform -chdir="$root" validate
+
+      # The frontend module takes the certificate ARN as input (no DNS and no us-east-1 resource), so
+      # its throwaway root needs only the default provider.
+      - name: Validate Frontend Module
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/validate-frontend"
+          mkdir -p "$root"
+          cat > "$root/main.tf" <<EOF
+          provider "aws" {
+            region = "eu-west-1"
+          }
+
+          module "frontend" {
+            source = "$GITHUB_WORKSPACE/modules/frontend"
             context                 = "validate"
             env_type                = "dev"
             domain_name             = "app.example.com"
-            zone_id                 = "Z0000000000000000000"
-            alert_email             = "ops@example.com"
+            certificate_arn         = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
             bff_function_name       = "validate"
             bff_function_url_domain = "abc123.lambda-url.us-east-2.on.aws"
           }
@@ -201,7 +242,7 @@ jobs:
           terraform -chdir="$root" init -backend=false -input=false
           terraform -chdir="$root" validate
 
-  # Runs on every run, whatever IAC_TOOL is, so both paths stay valid. Tools are pinned and
+  # Runs on every run. Tools are pinned and
   # installed in a venv. Checkov reads the skips declared in each resource Metadata.
   cloudformation-lint:
     name: CloudFormation (cfn-lint, sam validate, checkov)
@@ -234,15 +275,23 @@ jobs:
         run: |
           set -euo pipefail
           cfn-lint --regions us-east-1 -- templates/cert.yaml
-          cfn-lint --regions us-east-2 -- $(ls templates/*.yaml | grep -v '/cert\.yaml$')
+          args=()
+          for template in templates/*.yaml; do
+            [ "$template" = templates/cert.yaml ] || args+=("$template")
+          done
+          cfn-lint --regions us-east-2 -- "${args[@]}"
 
       - name: SAM Validate (lint)
         run: sam validate --lint --region us-east-2 --template-file templates/auth-bff.yaml
 
+      # Builds the root template and its nested functions in the runner only: no upload, no credentials.
+      - name: SAM Build (root template)
+        run: sam build --template-file templates/root.yaml --build-dir "$RUNNER_TEMP/sam-build"
+
       - name: Checkov
         run: checkov -d templates --framework cloudformation --compact --quiet
 
-  # Deploy and guard scripts of the CloudFormation path. Runs on every run, whatever IAC_TOOL is.
+  # Deploy and guard scripts of the CloudFormation path. Runs on every run.
   # Tests use fake AWS clients: no credentials and no network.
   scripts:
     name: Deploy scripts (ruff, mypy, pytest)

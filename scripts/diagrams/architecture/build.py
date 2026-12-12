@@ -6,18 +6,18 @@ Usage (from the repository root):
     python scripts/diagrams/architecture/build.py --out FILE write the page somewhere else
 
 Before writing, the data is checked against the real templates: every resource of every template in
-templates/stacks.json must have one row in stacks.py (and no row may name a resource that does not
-exist), the values passed between stacks are read from CONSUMES in scripts/cfn_deploy.py (the
-templates have no exports), and the scenes must be consistent (nodes and edges of the scene, at most
-14 visible nodes and 9 steps, known icons, no private data). Standard library only: the templates
-are read line by line (block style, two-space indentation); a template in another shape fails the
-build instead of being misread.
+templates/stacks.json and of every nested stack of a root template must have one row in stacks.py
+(and no row may name a resource that does not exist), the values passed between stacks are read
+from the root template (nested parameters with !GetAtt, and root parameters the deploy script fills
+from the output of another stack; the templates have no exports), and the scenes must be
+consistent (nodes and edges of the scene, at most 14 visible nodes and 9 steps, known icons, no
+private data). Standard library only: the templates are read line by line (block style, two-space
+indentation); a template in another shape fails the build instead of being misread.
 """
 
 from __future__ import annotations
 
 import argparse
-import ast
 import base64
 import json
 import re
@@ -37,11 +37,11 @@ from architecture.stacks import LINKS, OTHER, RESOURCES, STEPS, UNITS
 REPO = HERE.parents[2]
 PAGE = REPO / "docs" / "architecture-scenarios.html"
 SCRIPT = "scripts/diagrams/architecture/build.py"
-AS_OF = "2026-11-28"
+AS_OF = "2026-12-11"
 SOURCES = (
     "templates/*.yaml and stacks.json, parameters/, src/auth_bff, src/calculator_app/lib, "
-    "scripts/cfn_deploy.py, "
-    ".github/workflows/deploy*.yml, docs/architecture.md, docs/technical.md"
+    "scripts/cfn_deploy.py, cert_stack.py, contract_publisher.py, docs/dns-contract.md, "
+    ".github/workflows/certificate*.yml and deploy*.yml, docs/architecture.md, docs/technical.md"
 )
 LIMITS = {"nodes": 14, "steps": 9, "title": 18}
 PRIVACY = (
@@ -77,7 +77,7 @@ ICON_BY_TYPE = {
     "AWS::CloudFront::OriginAccessControl": "cloudfront",
     "AWS::CloudFront::ResponseHeadersPolicy": "cloudfront",
     "AWS::CloudFront::Distribution": "cloudfront",
-    "AWS::Route53::RecordSet": "route-53",
+    "AWS::CloudFormation::Stack": "cfn-stack",
 }
 GROUP_BY_SERVICE = {
     "Cognito": "Cognito",
@@ -91,7 +91,7 @@ GROUP_BY_SERVICE = {
     "Lambda": "Lambda",
     "S3": "S3",
     "CloudFront": "CloudFront",
-    "Route53": "Route 53",
+    "CloudFormation": "Nested stacks",
 }
 NAME_KEYS = (
     "UserPoolName",
@@ -154,31 +154,65 @@ def read_template(text: str, name: str, err: list[str]) -> dict[str, dict[str, s
     return out
 
 
-def read_consumes(repo: Path, err: list[str]) -> dict[str, list[tuple[str, str, str]]]:
-    """CONSUMES of scripts/cfn_deploy.py: unit -> [(parameter, producer, output)], read without
-    importing it."""
-    tree = ast.parse((repo / "scripts" / "cfn_deploy.py").read_text(encoding="utf-8"))
-    for n in tree.body:
-        target: ast.expr
-        value: ast.expr
-        if isinstance(n, ast.AnnAssign) and n.value is not None:
-            target, value = n.target, n.value
-        elif isinstance(n, ast.Assign):
-            target, value = n.targets[0], n.value
-        else:
+NESTED_TYPE = "AWS::CloudFormation::Stack"
+TEMPLATE_URL = re.compile(r"^      TemplateURL:\s*(\S+)\s*$")
+GETATT = re.compile(r"^        (\w+):\s*!GetAtt\s+(\w+)\.Outputs\.(\w+)\s*$")
+REF = re.compile(r"^        (\w+):\s*!Ref\s+(\w+)\s*$")
+OUTPUT = re.compile(r"^  (\w+):\s*$")
+
+
+def read_outputs(text: str) -> set[str]:
+    """Names of the Outputs section of a template."""
+    lines = text.splitlines()
+    if "Outputs:" not in lines:
+        return set()
+    out: set[str] = set()
+    for line in lines[lines.index("Outputs:") + 1 :]:
+        if line.strip() and not line.startswith(" ") and not line.startswith("#"):
+            break
+        if m := OUTPUT.match(line):
+            out.add(m.group(1))
+    return out
+
+
+def read_nested(text: str) -> list[dict[str, Any]]:
+    """Nested stacks of a root template: logical id, TemplateURL and the parameters passed to each.
+
+    params[name] = ("getatt", sibling logical id, output) or ("ref", root parameter).
+    """
+    lines = text.splitlines()
+    found: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for line in lines[lines.index("Resources:") + 1 :] if "Resources:" in lines else []:
+        if line.strip() and not line.startswith(" ") and not line.lstrip().startswith("#"):
+            break
+        if m := RESOURCE.match(line):
+            current = {"logical": m.group(1), "type": "", "url": "", "params": {}}
+            found.append(current)
+        elif current is None:
             continue
-        if isinstance(target, ast.Name) and target.id == "CONSUMES":
-            found: dict[str, list[tuple[str, str, str]]] = ast.literal_eval(value)
-            return found
-    err.append("scripts/cfn_deploy.py: CONSUMES not found")
-    return {}
+        elif t := TYPE.match(line):
+            current["type"] = t.group(1)
+        elif u := TEMPLATE_URL.match(line):
+            current["url"] = u.group(1)
+        elif g := GETATT.match(line):
+            current["params"][g.group(1)] = ("getatt", g.group(2), g.group(3))
+        elif r := REF.match(line):
+            current["params"][r.group(1)] = ("ref", r.group(2))
+    return [n for n in found if n["type"] == NESTED_TYPE]
 
 
 def read_templates(
     repo: Path, err: list[str]
-) -> tuple[list[dict[str, Any]], dict[str, dict[str, dict[str, str]]], dict[str, str]]:
-    """stacks.json entries (dev), resources per unit, and the naming values of
-    parameters/dev.json."""
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, dict[str, dict[str, str]]],
+    dict[str, str],
+    dict[tuple[str, str], list[str]],
+]:
+    """Stacks of the page (stacks.json entries for dev plus the nested stacks of a root), the
+    resources per unit, the naming values of the dev parameter file, and the links between
+    stacks: (producer, consumer) -> parameters passed (empty for a root and its nested child)."""
     stacks = json.loads((repo / "templates" / "stacks.json").read_text(encoding="utf-8"))
     entries: list[dict[str, Any]] = stacks["environments"]["dev"]
     prod = stacks["environments"]["prod"]
@@ -186,16 +220,73 @@ def read_templates(
         err.append(
             "stacks.json: dev and prod list different units or templates; the page assumes one list"
         )
-    templates = {
-        e["unit"]: read_template(
-            (repo / e["template"]).read_text(encoding="utf-8"), e["template"], err
+    deploy_script = (repo / "scripts" / "cfn_deploy.py").read_text(encoding="utf-8")
+    texts = {e["unit"]: (repo / e["template"]).read_text(encoding="utf-8") for e in entries}
+    units: list[dict[str, Any]] = []
+    templates: dict[str, dict[str, dict[str, str]]] = {}
+    links: dict[tuple[str, str], list[str]] = {}
+    for e in entries:
+        u = e["unit"]
+        stack = e["stack"].removesuffix("-dev") + "-<env>"
+        templates[u] = read_template(texts[u], e["template"], err)
+        nested = read_nested(texts[u])
+        units.append(
+            {
+                "unit": u,
+                "stack": stack,
+                "region": e["region"],
+                "template": e["template"],
+                "sam": e["sam"],
+                "role": "root" if nested else "stack",
+            }
         )
-        for e in entries
-    }
-    params = json.loads((repo / "parameters" / "dev.json").read_text(encoding="utf-8"))[
-        "Parameters"
-    ]
-    return entries, templates, {"RegionCode": params["RegionCode"], "Context": params["Context"]}
+        by_logical: dict[str, str] = {}
+        for n in nested:
+            child = Path(n["url"]).stem
+            template = f"templates/{n['url']}"
+            path = repo / template
+            if not n["url"] or not path.is_file():
+                err.append(f"{e['template']}: nested stack {n['logical']} has no local TemplateURL")
+                continue
+            text = path.read_text(encoding="utf-8")
+            by_logical[n["logical"]] = child
+            templates[child] = read_template(text, template, err)
+            units.append(
+                {
+                    "unit": child,
+                    "stack": f"{stack}-{n['logical']}-<id>",
+                    "region": e["region"],
+                    "template": template,
+                    "sam": "Transform: AWS::Serverless" in text,
+                    "role": "nested",
+                    "parent": u,
+                    "logical": n["logical"],
+                }
+            )
+            links[(u, child)] = []
+        for n in nested:
+            if n["logical"] not in by_logical:
+                continue
+            child = by_logical[n["logical"]]
+            for name, source in n["params"].items():
+                if source[0] == "getatt":
+                    if source[1] not in by_logical:
+                        err.append(f"{e['template']}: {n['logical']} reads unknown {source[1]}")
+                        continue
+                    links.setdefault((by_logical[source[1]], child), []).append(name)
+                    continue
+                # A root parameter filled by the deploy script from the output of another stack.
+                for other in entries:
+                    if other["unit"] != u and source[1] in read_outputs(texts[other["unit"]]):
+                        if f'"{source[1]}"' not in deploy_script:
+                            err.append(f"scripts/cfn_deploy.py never names {source[1]}")
+                        links.setdefault((other["unit"], child), []).append(name)
+    root_region = next((e["region"] for e in entries if e["unit"] == "root"), "us-east-2")
+    params = json.loads(
+        (repo / "parameters" / f"dev-{root_region}.json").read_text(encoding="utf-8")
+    )["Parameters"]
+    values = {"RegionCode": params["RegionCode"], "Context": params["Context"]}
+    return units, templates, values, links
 
 
 def resource_name(raw: str, stack: str, region: str, values: dict[str, str]) -> str:
@@ -218,56 +309,58 @@ def resource_name(raw: str, stack: str, region: str, values: dict[str, str]) -> 
 
 # ---------------------------------------------------------------- stacks scene and table
 def build_stacks(
-    entries: list[dict[str, Any]],
+    found: list[dict[str, Any]],
     templates: dict[str, dict[str, dict[str, str]]],
-    consumes: dict[str, list[tuple[str, str, str]]],
+    links: dict[tuple[str, str], list[str]],
     values: dict[str, str],
     err: list[str],
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
     """Nodes, edges and the scene of the Stacks tab, and the STACKS table."""
-    units = [e["unit"] for e in entries]
-    if set(units) != set(UNITS):
-        err.append(f"stacks.py UNITS differ from stacks.json: {sorted(set(units) ^ set(UNITS))}")
+    if {s["unit"] for s in found} != set(UNITS):
+        err.append(
+            "stacks.py UNITS differ from stacks.json and the nested stacks: "
+            f"{sorted({s['unit'] for s in found} ^ set(UNITS))}"
+        )
         return {}, {}, {}, []
+    by_unit = {s["unit"]: s for s in found}
+    units = list(UNITS)  # page order: deploy order, checked below
+    entries = [by_unit[u] for u in units]
     nodes: dict[str, Any] = {}
     edges: dict[str, Any] = {}
     for e in entries:
         u = e["unit"]
-        stack = e["stack"].removesuffix("-dev") + "-<env>"
+        if e["role"] == "root":
+            sub, badge = "root stack, SAM", "ROOT"
+        elif e["role"] == "nested":
+            sub, badge = ("nested stack, SAM" if e["sam"] else "nested stack"), "NESTED"
+        else:
+            sub, badge = ("SAM stack" if e["sam"] else "CloudFormation stack"), "CFN"
         nodes[f"s_{u}"] = {
             **UNITS[u]["slot"],
             "kind": "ops",
             "icon": "cfn-stack",
             "title": u,
-            "sub": "SAM stack" if e["sam"] else "CloudFormation stack",
-            "detail": f"{stack} ({e['region']})\n{UNITS[u]['desc']}\nTemplate: {e['template']}.",
-            "badge": "SAM" if e["sam"] else "CFN",
+            "sub": sub,
+            "detail": (
+                f"{e['stack']} ({e['region']})\n{UNITS[u]['desc']}\nTemplate: {e['template']}."
+            ),
+            "badge": badge,
             "bk": "info",
             "scene": "stacks",
         }
     for nid, o in OTHER.items():
-        nodes[nid] = {**o["slot"], "kind": "client", "icon": "cfn-stack", "scene": "stacks"}
+        nodes[nid] = {**o["slot"], "kind": "client", "icon": o["icon"], "scene": "stacks"}
         nodes[nid].update({k: o[k] for k in ("title", "sub", "detail")})
 
-    deps: dict[str, dict[str, list[str]]] = {
-        u: {} for u in units
-    }  # consumer -> producer -> parameters
-    for consumer, items in consumes.items():
-        if consumer not in deps:
-            err.append(f"cfn_deploy.CONSUMES names unit {consumer}, which is not in stacks.json")
-            continue
-        for parameter, producer, _output in items:
-            if producer not in deps:
-                err.append(f"cfn_deploy.CONSUMES: {consumer} reads unknown unit {producer}")
-            elif units.index(producer) > units.index(consumer):
-                err.append(f"stack {consumer} reads {producer}, which is deployed after it")
-            else:
-                deps[consumer].setdefault(producer, []).append(parameter)
-    pairs = {(p, c) for c, ps in deps.items() for p in ps}
-    if pairs != set(LINKS):
-        err.append(f"stacks.py LINKS differ from cfn_deploy.CONSUMES: {sorted(pairs ^ set(LINKS))}")
+    deps: dict[str, dict[str, list[str]]] = {u: {} for u in units}  # consumer -> producer -> params
+    for (producer, consumer), parameters in links.items():
+        if units.index(producer) > units.index(consumer):
+            err.append(f"stack {consumer} reads {producer}, which is deployed after it")
+        deps[consumer][producer] = parameters
+    if set(links) != set(LINKS):
+        err.append(f"stacks.py LINKS differ from the templates: {sorted(set(links) ^ set(LINKS))}")
     for (p, c), sides in LINKS.items():
-        if (p, c) in pairs:
+        if (p, c) in links:
             edges[f"s_{p}__{c}"] = {
                 "from": f"s_{p}",
                 "to": f"s_{c}",
@@ -290,14 +383,19 @@ def build_stacks(
         mine = [f"s_{p}__{u}" for u in group for p in deps[u]] if st["units"] != "all" else []
         if mine:
             names = "; ".join(
-                f"from {p}: {', '.join(ps)}" for u in group for p, ps in deps[u].items()
+                f"from {p}: {', '.join(ps)}" for u in group for p, ps in deps[u].items() if ps
             )
-            delta["text"] += f" Inputs passed by the deploy script {names}."
+            if names:
+                delta["text"] += f" Inputs {names}."
             delta["edges"].update(dict.fromkeys(mine, "on"))
             delta["flow"] = [mine]
         elif st["units"] == "all":
             delta["edges"].update(dict.fromkeys(edges, "on"))
-        delta["pulse"] = [f"s_{u}" for u in group] + (list(OTHER) if st["units"] == "all" else [])
+        delta["pulse"] = (
+            [f"s_{u}" for u in group]
+            + (list(OTHER) if st["units"] == "all" else [])
+            + st.get("pulse", [])
+        )
         steps.append(delta)
         lit = mine
         covered += [u for u in group if st["units"] != "all"]
@@ -307,11 +405,10 @@ def build_stacks(
         "id": "stacks",
         "tab": "9. Stacks",
         "desc": (
-            "What is deployed: one CloudFormation (or SAM) stack per entry of "
-            "templates/stacks.json, in deploy order, "
-            "each in the Region it is deployed to. The dashed lines are the outputs the deploy "
-            "script passes on "
-            "(there are no exports); the table below lists every resource."
+            "What is deployed: the certificate stack (us-east-1, Certificate workflow) and the "
+            "root stack (us-east-2) with its three nested stacks, in deploy order. The dashed "
+            "lines are the values passed between them (through the root, and the certificate ARN "
+            "through the deploy script); the table below lists every resource."
         ),
         "steps": steps,
         "late": [],
@@ -333,7 +430,6 @@ def build_stacks(
             err.append(
                 f"stacks.py RESOURCES[{u}] names resources that are not in {e['template']}: {extra}"
             )
-        stack = e["stack"].removesuffix("-dev") + "-<env>"
         rows: list[dict[str, Any]] = []
         for logical, body in res.items():
             if logical not in described:
@@ -351,7 +447,7 @@ def build_stacks(
                 "type": rtype,
                 "desc": desc,
             }
-            name = resource_name(body["name"], stack, e["region"], values)
+            name = resource_name(body["name"], e["stack"], e["region"], values)
             if name:
                 row["name"] = name
             if where.startswith("zone:"):
@@ -361,13 +457,14 @@ def build_stacks(
             rows.append(row)
         order = list(dict.fromkeys(r["group"] for r in rows))
         rows.sort(key=lambda r: order.index(r["group"]))
+        tool = "SAM" if e["sam"] else "CFN"
         table.append(
             {
                 "id": f"stk-{u}",
-                "title": u,
-                "tool": "SAM" if e["sam"] else "CFN",
+                "title": u if e["role"] != "nested" else f"{u} (nested)",
+                "tool": tool,
                 "icon": "cfn-stack",
-                "name": f"{stack} ({e['region']})",
+                "name": f"{e['stack']} ({e['region']})",
                 "desc": UNITS[u]["desc"],
                 "node": f"s_{u}",
                 "scene": "stacks",
@@ -498,9 +595,8 @@ def block(name: str, value: dict[str, Any] | list[Any]) -> str:
 
 def render(repo: Path) -> tuple[bytes, list[str], str]:
     err: list[str] = []
-    entries, templates, values = read_templates(repo, err)
-    consumes = read_consumes(repo, err)
-    s_nodes, s_edges, s_scene, table = build_stacks(entries, templates, consumes, values, err)
+    found, templates, values, links = read_templates(repo, err)
+    s_nodes, s_edges, s_scene, table = build_stacks(found, templates, links, values, err)
     nodes = {**NODES, **s_nodes}
     edges = {**EDGES, **s_edges}
     scenes = [*SCENES, s_scene] if s_scene else list(SCENES)
@@ -561,9 +657,9 @@ def render(repo: Path) -> tuple[bytes, list[str], str]:
     )
     text_only = data.split("const ICONS", 1)[0] + data.split("const KINDS", 1)[1]
     for pattern, what in PRIVACY:
-        found = re.search(pattern, text_only)
-        if found:
-            err.append(f"privacy: {what} found: {found.group()}")
+        hit = re.search(pattern, text_only)
+        if hit:
+            err.append(f"privacy: {what} found: {hit.group()}")
 
     engine = (HERE / "engine.html").read_text(encoding="utf-8")
     start = engine.index("\nconst META = {") + 1

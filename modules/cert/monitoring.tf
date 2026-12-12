@@ -2,14 +2,13 @@
 # Certificate expiry alerts (team standard ACM-03: 30 and 7 days, no more).
 #
 # The CloudFront certificate lives in us-east-1 and ACM publishes its DaysToExpiry
-# metric only there, while the rest of the stack is deployed in the environment's
-# region. CloudWatch alarms can only watch metrics of their own region, so the alarms
-# and the SNS topic they notify are created in us-east-1 too (aws.us_east_1).
+# metric only there. CloudWatch alarms can only watch metrics of their own region, so the
+# alarms and the SNS topic they notify are created in us-east-1 too (aws.us_east_1).
 # ---------------------------------------------------------
 resource "aws_sns_topic" "alerts" {
   provider = aws.us_east_1
 
-  name = "sns-useast1-${var.context}-web-alerts-${var.env_type}"
+  name = "sns-${local.name_mid}-web-alerts-${var.env_type}"
 }
 
 data "aws_iam_policy_document" "alerts" {
@@ -69,7 +68,7 @@ resource "aws_cloudwatch_metric_alarm" "certificate_expiry" {
   provider = aws.us_east_1
   for_each = toset([for days in var.certificate_expiry_alert_days : tostring(days)])
 
-  alarm_name          = "alrm-useast1-${var.context}-web-cert-expiry-${each.value}d-${var.env_type}"
+  alarm_name          = "alrm-${local.name_mid}-web-cert-expiry-${each.value}d-${var.env_type}"
   alarm_description   = "Certificate of ${var.domain_name} expires in less than ${each.value} days. DNS-validated certificates renew by themselves: check the validation CNAME if this does not clear."
   namespace           = "AWS/CertificateManager"
   metric_name         = "DaysToExpiry"
@@ -82,6 +81,4 @@ resource "aws_cloudwatch_metric_alarm" "certificate_expiry" {
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
-
-  depends_on = [aws_acm_certificate_validation.web]
 }

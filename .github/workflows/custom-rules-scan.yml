@@ -7,11 +7,31 @@ name: Custom rules scan
 # target environment (develop -> dev, main -> prod) and blocks on any failure without a valid exception.
 # Every github.* value reaches the shell only through env: variables.
 
+# Runs only when something it scans changes (IaC, parameters, workflows, this file). Push on develop and
+# main stays (.github/workflows/** includes this file): branch protection cannot require up-to-date branches in this organization.
 on:
   push:
     branches: [develop, main]
+    paths:
+      - "templates/**"
+      - "modules/**"
+      - "environments/**"
+      - "parameters/**"
+      - ".github/workflows/**"
+      - ".github/actions/**"
   pull_request:
     branches: [develop, main]
+    paths:
+      - "templates/**"
+      - "modules/**"
+      - "environments/**"
+      - "parameters/**"
+      - ".github/workflows/**"
+      - ".github/actions/**"
+
+concurrency:
+  group: custom-rules-scan-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

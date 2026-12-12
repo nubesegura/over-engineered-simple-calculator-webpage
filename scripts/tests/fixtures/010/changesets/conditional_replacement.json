@@ -1,0 +1,28 @@
+{
+  "description": "Conditional replacement behind a sibling output",
+  "root": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "FrontendStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "Replacement": "False",
+        "ChangeSetId": "nested-FrontendStack"
+      }
+    }
+  ],
+  "nested": {
+    "nested-FrontendStack": [
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Modify",
+          "LogicalResourceId": "Distribution",
+          "ResourceType": "AWS::CloudFront::Distribution",
+          "Replacement": "Conditional"
+        }
+      }
+    ]
+  }
+}

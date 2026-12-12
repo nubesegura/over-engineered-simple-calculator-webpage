@@ -18,6 +18,16 @@ variable "env_type" {
   }
 }
 
+variable "permissions_boundary_name" {
+  type        = string
+  description = "Name of the account baseline permissions boundary policy attached to the BFF role; its ARN is built in the module (no SSM parameter or export exists for it); set once in environments/root.hcl"
+
+  validation {
+    condition     = can(regex("^iamp-[a-z0-9]+-baseline-boundary-org$", var.permissions_boundary_name))
+    error_message = "permissions_boundary_name must be the baseline boundary policy name, for example iamp-useast2-baseline-boundary-org."
+  }
+}
+
 variable "source_dir" {
   type        = string
   description = "Absolute path of src/auth_bff (handler.py and src/auth_bff/**); passed by Terragrunt because the module is copied to a cache folder"

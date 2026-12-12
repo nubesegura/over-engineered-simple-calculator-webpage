@@ -52,6 +52,12 @@ def bff_alarm_names(env: str) -> list[str]:
 
 
 def site_url(env: str, repo_root: Path = REPO_ROOT) -> str:
-    """https URL of the deployed page, from the DomainName of parameters/<env>.json."""
-    data = json.loads((repo_root / "parameters" / f"{env}.json").read_text(encoding="utf-8"))
-    return f"https://{data['Parameters']['DomainName']}/"
+    """https URL of the deployed page, from the DomainName of parameters/<env>-<region>.json."""
+    path = repo_root / "parameters" / f"{env}-{REGION}.json"
+    if not path.is_file():
+        raise SystemExit(f"missing parameters file: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    domain = data.get("Parameters", {}).get("DomainName")
+    if not domain:
+        raise SystemExit(f"missing Parameters.DomainName in {path}")
+    return f"https://{domain}/"

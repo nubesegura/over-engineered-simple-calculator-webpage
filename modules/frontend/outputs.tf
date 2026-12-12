@@ -13,7 +13,7 @@ output "website_url" {
   description = "Public URL of the web page"
 }
 
-output "certificate_arn" {
-  value       = aws_acm_certificate.web.arn
-  description = "ARN of the CloudFront certificate (always in us-east-1)"
+output "distribution_domain_name" {
+  value       = aws_cloudfront_distribution.web.domain_name
+  description = "CloudFront domain name of the distribution; the alias records published as DNS contract records point to it"
 }

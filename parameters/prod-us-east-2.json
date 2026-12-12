@@ -8,7 +8,8 @@
     "LogRetentionDays": "365",
     "TracingMode": "Active",
     "PriceClass": "PriceClass_All",
-    "WebAclArn": ""
+    "WebAclArn": "",
+    "PermissionsBoundaryName": "iamp-useast2-baseline-boundary-org"
   },
   "Tags": {
     "team-owner": "nube-segura",

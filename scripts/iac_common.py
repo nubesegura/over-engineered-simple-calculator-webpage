@@ -13,6 +13,8 @@ from botocore.exceptions import ClientError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 STACKS_FILE = REPO_ROOT / "templates" / "stacks.json"
+PARAMETERS_DIR = REPO_ROOT / "parameters"
+PRIMARY_REGION = "us-east-2"
 ENVIRONMENTS = ("dev", "prod")
 
 # (service name, region) -> boto3 client. Tests pass a factory that returns fakes.
@@ -62,3 +64,20 @@ def load_stacks(
     if not isinstance(data, dict) or not isinstance(entries, list):
         raise ConfigError(f"{stacks_file.name} is malformed")
     return data, entries
+
+
+def parameters_path(env: str, parameters_dir: Path = PARAMETERS_DIR) -> Path:
+    """parameters/<env>-us-east-2.json: one file per environment and primary Region."""
+    return parameters_dir / f"{env}-{PRIMARY_REGION}.json"
+
+
+def load_parameters(env: str, parameters_dir: Path = PARAMETERS_DIR) -> dict[str, Any]:
+    """The parameter file of one environment (`Parameters` and `Tags` objects)."""
+    path = parameters_path(env, parameters_dir)
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"cannot read {path.name}: {exc}") from exc
+    if not isinstance(config, dict) or set(config) != {"Parameters", "Tags"}:
+        raise ConfigError(f"{path.name} must hold exactly Parameters and Tags")
+    return config

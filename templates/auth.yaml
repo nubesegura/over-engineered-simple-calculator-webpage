@@ -1,6 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Identity stack (twin of the Terraform unit edge/auth, module modules/auth): Cognito user pool, one
+  Identity stack, nested child of the root stack (twin of the Terraform unit edge/auth, module modules/auth):
+  Cognito user pool (two conditional definitions, see the comment above them), one
   confidential app client used by the auth BFF (USER_PASSWORD_AUTH, admin-created users, no self sign-up,
   no hosted UI), and the app client secret in a Secrets Manager secret with a TLS-only resource policy.
   The secret value comes from the client ClientSecret attribute; it is never a parameter or an output.
@@ -25,7 +26,7 @@ Parameters:
     AllowedValues: [ACTIVE, INACTIVE]
     Description: Deletion protection of the user pool; ACTIVE in prod (COG-04), INACTIVE in dev
   # Mandatory tags written explicitly on the user pool (UserPoolTags). The deploy script fills them from
-  # the Tags section of parameters/<env>.json; the same five tags are also stack tags.
+  # the Tags section of parameters/<env>-us-east-2.json; the same five tags are also stack tags.
   TagTeamOwner:
     Type: String
   TagProjectName:
@@ -35,7 +36,16 @@ Parameters:
   TagRepoName:
     Type: String
 
+Conditions:
+  IsProd: !Equals [!Ref EnvType, prod]
+  IsNotProd: !Not [!Condition IsProd]
+
 Rules:
+  DevInvariants:
+    RuleCondition: !Equals [!Ref EnvType, dev]
+    Assertions:
+      - Assert: !Equals [!Ref UserPoolDeletionProtection, INACTIVE]
+        AssertDescription: dev requires UserPoolDeletionProtection INACTIVE (the dev pool is deleted with the stack)
   ProdInvariants:
     RuleCondition: !Equals [!Ref EnvType, prod]
     Assertions:
@@ -44,10 +54,47 @@ Rules:
 
 Resources:
   # LITE tier covers every setting below; threat protection is not used (it would need Plus).
-  UserPool:
+  # Two definitions with byte-equal Properties and different policies, because DeletionPolicy cannot take
+  # an intrinsic function: prod keeps the pool on stack or resource deletion (Retain, plus service-side
+  # DeletionProtection ACTIVE, enforced by Rules), non-prod deletes it with the stack. A CI test keeps the
+  # two Properties blocks equal. Every consumer picks the live one with !If [IsProd, ...].
+  UserPoolNonProd:
     Type: AWS::Cognito::UserPool
+    Condition: IsNotProd
     DeletionPolicy: Delete
     UpdateReplacePolicy: Delete
+    Properties:
+      UserPoolName: !Sub "cgnp-${RegionCode}-${Context}-${EnvType}"
+      UserPoolTier: LITE
+      DeletionProtection: !Ref UserPoolDeletionProtection
+      UsernameAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          TemporaryPasswordValidityDays: 7
+      MfaConfiguration: "OFF"
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: admin_only
+            Priority: 1
+      UserPoolTags:
+        team-owner: !Ref TagTeamOwner
+        project-name: !Ref TagProjectName
+        app-name: !Ref TagAppName
+        repo-name: !Ref TagRepoName
+        env-type: !Ref EnvType
+
+  UserPoolProd:
+    Type: AWS::Cognito::UserPool
+    Condition: IsProd
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       UserPoolName: !Sub "cgnp-${RegionCode}-${Context}-${EnvType}"
       UserPoolTier: LITE
@@ -83,7 +130,7 @@ Resources:
     UpdateReplacePolicy: Delete
     Properties:
       ClientName: !Sub "cgnc-${RegionCode}-${Context}-${EnvType}"
-      UserPoolId: !Ref UserPool
+      UserPoolId: !If [IsProd, !Ref UserPoolProd, !Ref UserPoolNonProd]
       GenerateSecret: true
       ExplicitAuthFlows:
         - ALLOW_USER_PASSWORD_AUTH
@@ -108,7 +155,7 @@ Resources:
     UpdateReplacePolicy: Delete
     Properties:
       ClientName: !Sub "cgnc-${RegionCode}-${Context}-wscli-${EnvType}"
-      UserPoolId: !Ref UserPool
+      UserPoolId: !If [IsProd, !Ref UserPoolProd, !Ref UserPoolNonProd]
       GenerateSecret: false
       ExplicitAuthFlows:
         - ALLOW_USER_PASSWORD_AUTH
@@ -161,22 +208,18 @@ Resources:
 Outputs:
   UserPoolId:
     Description: ID of the Cognito user pool (hand-off value COGNITO_USER_POOL_ID for the backends)
-    Value: !Ref UserPool
-  UserPoolArn:
-    Description: ARN of the Cognito user pool
-    Value: !GetAtt UserPool.Arn
-  IssuerUrl:
-    Description: Issuer (iss claim) of the tokens issued by the user pool
-    Value: !Sub "https://${UserPool.ProviderURL}"
+    Value: !If [IsProd, !Ref UserPoolProd, !Ref UserPoolNonProd]
   AppClientId:
     Description: ID of the confidential app client (hand-off value COGNITO_APP_CLIENT_ID; not a secret)
     Value: !Ref AppClient
   PublicAppClientId:
     Description: ID of the public app client (hand-off value COGNITO_PUBLIC_APP_CLIENT_ID; not a secret)
     Value: !Ref PublicAppClient
-  AppClientSecretName:
-    Description: Name of the Secrets Manager secret with the app client secret (a name, not the secret)
-    Value: !Sub "sm-${RegionCode}-${Context}-auth-app-client-${EnvType}"
   AppClientSecretArn:
     Description: ARN of the Secrets Manager secret with the app client secret (for the BFF role policy)
     Value: !Ref AppClientSecret
+  IssuerUrl:
+    Description: >-
+      Issuer (iss claim) of the tokens issued by the user pool. The ProviderURL attribute already carries
+      the https:// scheme, so it is used as is (backlog B007).
+    Value: !If [IsProd, !GetAtt UserPoolProd.ProviderURL, !GetAtt UserPoolNonProd.ProviderURL]

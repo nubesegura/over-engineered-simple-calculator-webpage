@@ -1,0 +1,11 @@
+{
+  "source": "shared-resources aws/scripts/dns_contract.py (origin/develop): canonical_json, kind_hash, build_validation_records",
+  "web_domain": "web.example.test",
+  "validation_name": "_0123456789abcdef0123456789abcdef.web.example.test",
+  "validation_value": "_fedcba9876543210fedcba9876543210.abcdefghij.acm-validations.aws",
+  "distribution_domain": "d1abcdef2ghij.cloudfront.net",
+  "validation_record_canonical": "{\"id\":\"validation-web\",\"kind\":\"validation\",\"name\":\"_0123456789abcdef0123456789abcdef.web.example.test\",\"permanent\":true,\"ttl\":300,\"type\":\"CNAME\",\"validates\":\"web.example.test\",\"value\":\"_fedcba9876543210fedcba9876543210.abcdefghij.acm-validations.aws\"}",
+  "validation_sha256": "44024c11ffe88853a9fd6f3d00e9e28e3361a2f7befff8698eb20b16782efef9",
+  "alias_records_canonical": "[{\"alias\":{\"dns_name\":\"d1abcdef2ghij.cloudfront.net\",\"evaluate_target_health\":false,\"hosted_zone_id\":\"Z2FDTNDATAQYW2\"},\"id\":\"alias-web-a\",\"kind\":\"alias\",\"name\":\"web.example.test\",\"routing\":\"simple\",\"type\":\"A\"},{\"alias\":{\"dns_name\":\"d1abcdef2ghij.cloudfront.net\",\"evaluate_target_health\":false,\"hosted_zone_id\":\"Z2FDTNDATAQYW2\"},\"id\":\"alias-web-aaaa\",\"kind\":\"alias\",\"name\":\"web.example.test\",\"routing\":\"simple\",\"type\":\"AAAA\"}]",
+  "alias_sha256": "f2c3f6366dbcd89b42bef4f628f0908abd4458827a1545ac9357942bebf3bafd"
+}

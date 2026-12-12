@@ -12,7 +12,7 @@ of every resource of the templates.
 | `stacks.py` | Stacks scene (placement, step texts, links between stacks) and the purpose of every resource of every template, with the node that shows it. |
 | `icons/` | Official AWS Architecture Icons (release 07312025), copied byte for byte from the icon registry; file name = registry key. Never edit, recolour or crop them. |
 | `engine.html` | The scenario animation engine (layout, playback, themes, resource table). Vendored as is; the data is injected. |
-| `build.py` | Checks the data against `templates/stacks.json`, the templates and `scripts/cfn_deploy.py`, and writes the page. |
+| `build.py` | Checks the data against `templates/stacks.json`, the templates (the root stack and its nested stacks) and `scripts/cfn_deploy.py`, and writes the page. |
 
 ## Regenerate
 
@@ -24,9 +24,10 @@ python scripts/diagrams/architecture/build.py          # writes docs/architectur
 python scripts/diagrams/architecture/build.py --check  # exit 1 if the committed page is stale
 ```
 
-The build fails (and writes nothing) when a template resource has no row in `stacks.py` (or a row names a resource that
-no longer exists), when the stack links differ from `CONSUMES` in `scripts/cfn_deploy.py` (the templates have no
-exports), when a stack reads one deployed after it, when a step names a node or edge of another scene, when a scene
+The build fails (and writes nothing) when a template resource (root, nested or certificate stack) has no row in
+`stacks.py` (or a row names a resource that no longer exists), when the stack links differ from the root template
+(nested parameters with `!GetAtt`, and root parameters the deploy script fills from the output of another stack; the
+templates have no exports), when a stack reads one deployed after it, when a step names a node or edge of another scene, when a scene
 passes 14 nodes or 9 steps, when a box text does not fit, when an icon file is missing or unused, or when the data
 holds a 12-digit number, an e-mail address or an ARN with an account. `scripts/tests/test_architecture_page.py` and
 `scripts/tests/test_diagrams.py` run `--check` in CI.

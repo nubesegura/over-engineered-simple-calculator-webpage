@@ -20,7 +20,7 @@ override.tf.json
 **/*.tfplan
 **/tfplan
 
-# Local secrets (ROUTE53_ZONE_ID when running Terragrunt by hand)
+# Local secrets (used when running Terragrunt by hand)
 **/secrets.yml
 
 # Flutter / Dart

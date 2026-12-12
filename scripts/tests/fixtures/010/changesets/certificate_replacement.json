@@ -1,0 +1,24 @@
+{
+  "description": "Certificate stack: the certificate is replaced",
+  "root": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "Certificate",
+        "ResourceType": "AWS::CertificateManager::Certificate",
+        "Replacement": "True"
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AlertsTopic",
+        "ResourceType": "AWS::SNS::Topic",
+        "Replacement": "False"
+      }
+    }
+  ],
+  "nested": {}
+}

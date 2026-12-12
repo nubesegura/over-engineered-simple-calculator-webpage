@@ -43,7 +43,6 @@ script reads the producer outputs in the producer's region right before the cons
 | Parameter | Source | Templates |
 |---|---|---|
 | `TagTeamOwner`, `TagProjectName`, `TagAppName`, `TagRepoName` | `Tags` of `parameters/<env>.json` (also applied as stack tags) | auth |
-| `HostedZoneId` | GitHub variable `ROUTE53_ZONE_ID` | cert, frontend |
 | `AlertEmail` (`NoEcho`) | GitHub secret `SUPPORT_EMAIL` | cert, auth-bff |
 | `WebAclArn` | GitHub variable `WAF_WEB_ACL_ARN` (prod); the files hold an empty placeholder | frontend |
 | stack outputs | see the table above | auth-bff, frontend |

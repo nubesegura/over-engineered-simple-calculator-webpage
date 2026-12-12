@@ -24,11 +24,14 @@ def stage(
     return dict(file=file, job=job, name=name, meta=meta, summary=summary, tasks=tasks)
 
 
-DM = "ubuntu-latest, 90 min, environment: dev|prod, concurrency deploy-<env> (queued, never cancelled; dev: shared with Destroy DEV)"
-XM = "ubuntu-latest, 120 min, environment: dev, concurrency deploy-dev (shared with Deploy DEV)"
-CFN = "IAC_TOOL is cloudformation (the default when unset)"
-TF = "IAC_TOOL is terraform"
-OTF = "the owning tool is terraform"
+DM = "ubuntu-latest, 90 min, environment: dev|prod, concurrency iac-<env> (queued, never cancelled; shared with the Certificate workflow and, in dev, Destroy DEV)"
+XM = "ubuntu-latest, 120 min, environment: dev, concurrency iac-dev (shared with Deploy DEV and Certificate DEV)"
+CM = "ubuntu-latest, 60 min, environment: dev|prod, concurrency iac-<env> (queued, never cancelled; shared with the deployment and, in dev, Destroy DEV); skipped when the repository variable RUN_CI_ON_GITHUB is 'false'"
+DEPLOY = "mode is deploy"
+CFD = "CloudFormation deploy"
+CFX = "CloudFormation destroy (plan or destroy)"
+CERT = "Certificate stack"
+FRONT = "Composite action front-checks, in this order: branch (dev only from develop, prod only from main), configuration names (AWS_REGION, ROLE_ARN, AWS_ACCOUNT_ID{extra}; no value is printed), OIDC login for one hour, account check (masked), then front_checks.py: well-formed web domain, no stack of the old four-stack layout, the baseline permissions boundary exists{checks}. Read-only."
 stages = {
     # ------------------------------------------------------------------ ci.yml (six parallel jobs, no needs)
     "ci_flutter": stage(
@@ -95,9 +98,9 @@ stages = {
     "ci_iac": stage(
         "ci.yml",
         "iac",
-        "Terraform format, tags",
-        "ubuntu-latest, Terraform 1.16.2, Terragrunt 1.1.5 (checksum verified)",
-        "Format and team standards of the Terraform path (modules/ and environments/). Runs whatever IAC_TOOL is.",
+        "IaC format and standards",
+        "ubuntu-latest, Terraform 1.16.2, Terragrunt 1.1.5 (checksum verified), actionlint 1.7.12 (SHA-256 pinned)",
+        "Format and team standards of the Terraform code (validated offline only), then the repository-wide checks: no Route 53, no identifiers, actionlint.",
         [
             task(
                 "Check out, install tools",
@@ -124,6 +127,21 @@ stages = {
                 'root.hcl must keep backend = "s3".',
                 "Validate S3 remote state",
             ),
+            task(
+                "Check no Route 53",
+                "scripts/ci/no_route53.sh: templates, modules, environments, workflows, actions, scripts and the BFF must not create or call Route 53 (only the DNS repository changes DNS); the script runs its own negative test first.",
+                "No Route 53",
+            ),
+            task(
+                "Check no identifiers",
+                "scripts/ci/no_identifiers.sh: no account id, ARN value or bucket name in versioned files; with its own negative test.",
+                "No identifiers",
+            ),
+            task(
+                "Run actionlint",
+                "Installs the pinned actionlint (tarball checked against the pinned SHA-256) and lints every workflow; shellcheck runs on each run block.",
+                "actionlint (with shellcheck)",
+            ),
         ],
     ),
     "ci_tfv": stage(
@@ -131,7 +149,7 @@ stages = {
         "terraform-validate",
         "Terraform validate",
         "ubuntu-latest, no credentials",
-        "terraform validate of the three modules, without a backend and without calling AWS.",
+        "terraform validate of the four modules, without a backend and without calling AWS. Terraform is validated offline only: no workflow plans or applies it.",
         [
             task(
                 "Check out, install tools",
@@ -144,8 +162,13 @@ stages = {
                 "Validate Modules",
             ),
             task(
+                "Validate the cert module",
+                "Writes a throwaway root in the runner temp folder with both provider aliases (the module declares aws.us_east_1) and placeholder inputs, then init and validate.",
+                "Validate Certificate Module",
+            ),
+            task(
                 "Validate the frontend module",
-                "Writes a throwaway root in the runner temp folder with both provider aliases and placeholder inputs, then init and validate.",
+                "Throwaway root with only the default provider: the module takes the certificate ARN as an input and has no DNS and no us-east-1 resource.",
                 "Validate Frontend Module",
             ),
         ],
@@ -155,7 +178,7 @@ stages = {
         "cloudformation-lint",
         "CloudFormation lint",
         "ubuntu-latest, 15 min, Python 3.14, cfn-lint 1.48.1, SAM CLI 1.158.0, checkov 3.3.17",
-        "Checks the four templates of the CloudFormation path. Runs whatever IAC_TOOL is.",
+        "Checks the five templates of the CloudFormation path: the root, its three nested children and the certificate stack.",
         [
             task(
                 "Check out, set up Python",
@@ -176,6 +199,11 @@ stages = {
                 "Run sam validate",
                 "sam validate --lint of templates/auth-bff.yaml (the only SAM template).",
                 "SAM Validate (lint)",
+            ),
+            task(
+                "Run sam build of the root",
+                "sam build of templates/root.yaml with its nested children into the runner temp folder: no upload, no credentials.",
+                "SAM Build (root template)",
             ),
             task(
                 "Run checkov",
@@ -216,33 +244,104 @@ stages = {
             ),
         ],
     ),
+    # ------------------------------------------------------------------ certificate.yml (one job, two parts)
+    "c_guard": stage(
+        "certificate.yml",
+        "certificate",
+        "Guards and AWS login",
+        CM,
+        "Every check that can fail before anything changes: tool, branch, configuration, account and owner. Installs run before the AWS credentials exist.",
+        [
+            task(
+                "Reject the Terraform path",
+                "IAC_TOOL unset or cloudformation passes; terraform fails with 'not supported by this workflow (spec 010)', any other value fails too. No credential exists yet.",
+                "Reject the Terraform path",
+            ),
+            task("Check out the code", "actions/checkout of the commit.", "Checkout Repository"),
+            task(
+                "Install Python script deps",
+                "Python 3.14 and scripts/requirements-dev.txt (boto3) for the certificate runner.",
+                ["Setup Python", "Install script dependencies"],
+            ),
+            task(
+                "Run the front checks",
+                FRONT.format(
+                    extra="", checks="; no bucket check: the certificate stack is never packaged"
+                )
+                + " Also records the credential issue time that bounds the wait.",
+                "Front checks",
+            ),
+            task(
+                "Run the owner guard",
+                "iac_owner_guard.py check: exit 0 free or owned by CloudFormation; 2 owned by Terraform; 3 both; 4 not determined. Read-only.",
+                "Owner guard",
+            ),
+        ],
+    ),
+    "c_cert": stage(
+        "certificate.yml",
+        "certificate",
+        "Certificate and contract",
+        CM,
+        "scripts/cert_stack.py run: the us-east-1 certificate stack, its validation record as the validation kind of the DNS contract, and the wait for ACM. A first run ends red on purpose: the DNS repository applies the record, then the workflow runs again.",
+        [
+            task(
+                "Create or update cert stack",
+                "Stack missing: change set CREATE; settled: change set UPDATE; in progress: resume without a change set; ROLLBACK_COMPLETE: dev deletes and recreates, prod stops. The certificate guard (cfn_guard.py) refuses a removal or replacement of the certificate and deletes that change set.",
+                CERT,
+            ),
+            task(
+                "Publish the validation record",
+                "Reads the validation CNAME from ACM and publishes it, before any wait, as the validation kind of the DNS contract (contract_publisher.py, SSM in us-east-2, webpage sub-path only). The summary shows the contract table and hash. No DNS record is written here.",
+                CERT,
+            ),
+            task(
+                "Wait for DNS, then for ACM",
+                "Record not in public DNS yet: waits 2 minutes and ends red (apply the DNS repository, then run again). Record present: polls ACM until ISSUED or the deadline (credential issue time plus one hour minus 5 minutes, capped by CERT_WAIT_MINUTES, default 45).",
+                CERT,
+            ),
+            task(
+                "Harden prod",
+                "Green in prod only: termination protection and the certificate stack policy.",
+                CERT,
+                "prod and the certificate is ISSUED",
+            ),
+            task(
+                "Upload the contract document",
+                "Artifact dns-contract-validation-<env> (names and targets of public records only), kept 7 days; nothing to upload is not an error.",
+                "Upload the contract document",
+                "not cancelled (also after a red step)",
+                always=True,
+            ),
+        ],
+    ),
     # ------------------------------------------------------------------ deploy.yml (one job, three parts)
     "d_guard": stage(
         "deploy.yml",
         "deploy",
         "Guards and AWS login",
         DM,
-        "Every check that can fail before anything changes: tool, branch, configuration, account and owner. Installs run before the AWS credentials exist.",
+        "Every check that can fail before anything changes: tool, mode, build inputs, branch, configuration, account and owner. Installs run before the AWS credentials exist.",
         [
             task(
+                "Reject the Terraform path",
+                "IAC_TOOL unset or cloudformation passes; terraform fails with 'not supported by this workflow (spec 010)', any other value fails too. No credential exists yet.",
+                "Reject the Terraform path",
+            ),
+            task(
                 "Check out the code",
-                "actions/checkout of the pushed commit.",
+                "actions/checkout of the commit.",
                 "Checkout Repository",
             ),
             task(
-                "Check the IAC_TOOL value",
-                "Only terraform or cloudformation pass; unset means cloudformation.",
-                "Validate IAC_TOOL",
+                "Check the mode",
+                "deploy (default), review-only or evidence; the last two exist for dev only.",
+                "Validate the mode",
             ),
             task(
-                "Check branch matches env",
-                "dev only from develop, prod only from main; any other pair fails.",
-                "Validate branch for the environment",
-            ),
-            task(
-                "Check variables and secrets",
-                "AWS_REGION, ROUTE53_ZONE_ID, ROLE_ARN, AWS_ACCOUNT_ID and SUPPORT_EMAIL must be set; prod also needs WAF_WEB_ACL_ARN and refuses the dev-only build variables and a dev AI address.",
-                "Validate environment configuration",
+                "Check the build inputs",
+                "prod refuses WS_BASE_URL, EVENTS_* and GRAPHQL_URL and an AI address with .dev.; an AI address, when set, must be https without spaces. Names only, never values.",
+                "Validate build inputs",
             ),
             task(
                 "Install Python script deps",
@@ -253,21 +352,18 @@ stages = {
                 "Install SAM CLI",
                 "SAM CLI in its own virtual environment; only the sam command goes on the PATH.",
                 "Setup SAM CLI",
-                CFN,
             ),
             task(
-                "Sign in to AWS with OIDC",
-                "Assumes the ROLE_ARN role of the environment with a short-lived GitHub token.",
-                "Configure AWS Credentials",
-            ),
-            task(
-                "Verify the AWS account",
-                "sts get-caller-identity must return AWS_ACCOUNT_ID.",
-                "Verify target AWS account",
+                "Run the front checks",
+                FRONT.format(
+                    extra="; prod also WAF_WEB_ACL_ARN",
+                    checks=", the SAM artifacts bucket named by SSM is the account add-on bucket and, in prod, the web ACL is a CloudFront web ACL of the account",
+                ),
+                "Front checks",
             ),
             task(
                 "Run the owner guard",
-                "iac_owner_guard.py check: exit 0 free or owned by IAC_TOOL; 2 owned by the other tool; 3 both; 4 not determined. Read-only.",
+                "iac_owner_guard.py check: exit 0 free or owned by CloudFormation; 2 owned by Terraform; 3 both; 4 not determined. Read-only.",
                 "Owner guard",
             ),
         ],
@@ -275,68 +371,99 @@ stages = {
     "d_iac": stage(
         "deploy.yml",
         "deploy",
-        "Infrastructure",
+        "Root and nested stacks",
         DM,
-        "Applies the infrastructure with the chosen tool, then publishes the Cognito identifiers the backends need.",
+        "scripts/cfn_deploy.py deploy, one step in this order: certificate check, packaging, one root change set with the nested change sets, guard, execute, prod hardening, alias contract; then the contract document is uploaded.",
         [
             task(
-                "Install Terraform, Terragrunt",
-                "Composite action setup-iac (pinned, checksum verified).",
-                "Setup IaC Tooling",
-                TF,
+                "Check the certificate",
+                "SUPPORT_EMAIL (and in prod WAF_WEB_ACL_ARN) must be set. The CertificateArn output of the us-east-1 certificate stack must name an ISSUED certificate for the web domain; otherwise stop and run the Certificate workflow first. Mode evidence uses a placeholder ARN of the right shape instead.",
+                CFD,
             ),
             task(
-                "Run Terragrunt plan",
-                "terragrunt run --all plan in environments/<env> (auth, auth-bff, frontend).",
-                "Terragrunt Plan",
-                TF,
+                "Check root status, orphan pool",
+                "Root stack status (ROLLBACK_COMPLETE is deleted and recreated only with --recover-rollback, dev deploy mode); prod adds a read-only drift report; a user pool with the environment's name that is not the root stack's pool stops the run.",
+                CFD,
             ),
             task(
-                "Run Terragrunt apply",
-                "terragrunt run --all apply, non-interactive; it plans again (no saved plan).",
-                "Terragrunt Apply",
-                TF,
+                "Package with SAM",
+                "cfn_package.py: sam build and sam package of templates/root.yaml; the nested templates and the BFF code go to the account add-on artifacts bucket named by SSM.",
+                CFD,
             ),
             task(
-                "Deploy the four stacks",
-                "cfn_deploy.py deploy: auth, cert, auth-bff (SAM package to the shared artifacts bucket), frontend; each change set is guarded (no replace, no remove). dev adds --recover-rollback.",
-                "CloudFormation deploy",
-                CFN,
+                "Create the nested change set",
+                "One CreateChangeSet on the root stack with IncludeNestedStacks (auth, auth-bff, frontend), then an integrity check of every nested template.",
+                CFD,
             ),
             task(
-                "Publish Cognito hand-off",
-                "Writes the user pool ID and both app client IDs to the job summary, for the owner to copy into the backend repositories. Identifiers, not secrets.",
-                "Hand-off values for the backends",
+                "Guard the change sets",
+                "cfn_guard.py refuses any replacement or removal in the root and nested change sets; a refused change set is deleted, and so is the empty root a first create leaves. Modes review-only and evidence stop here (evidence prints the OD10-1 evidence).",
+                CFD,
+            ),
+            task(
+                "Execute the root change set",
+                "Executes the root change set and waits for the root stack; a change set without changes is left alone.",
+                CFD,
+                DEPLOY,
+            ),
+            task(
+                "Harden prod",
+                "Termination protection, the root stack policy and the nested stack policies, each read back; a refused nested policy is only a warning.",
+                CFD,
+                "prod, mode deploy",
+            ),
+            task(
+                "Publish the alias contract",
+                "The deployed CodeSha256 must equal the uploaded zip; then the A and AAAA alias records of the web domain are published as the alias kind of the DNS contract (SSM, us-east-2) from DistributionDomainName, with the table, the hash and 'contract changed, apply the DNS repository' in the job summary. The DNS repository applies them; this repository writes no DNS record.",
+                CFD,
+                DEPLOY,
+            ),
+            task(
+                "Upload the contract document",
+                "Artifact dns-contract-alias-<env> (names and targets of public records only), kept 7 days; nothing to upload is not an error.",
+                "Upload the contract document",
+                "not cancelled (also after a red step)",
+                always=True,
             ),
         ],
     ),
     "d_web": stage(
         "deploy.yml",
         "deploy",
-        "Build, publish, smoke test",
+        "Hand-off, publish, smoke",
         DM,
-        "Builds the page with the environment values, uploads it behind CloudFront and checks the page and the login function from outside.",
+        "Hands the Cognito identifiers to the owner, builds the page with the environment values, uploads it behind CloudFront and checks the page and the login function from outside. Every step needs mode deploy.",
         [
-            task("Install Flutter", "Pinned Flutter SDK with its cache.", "Setup Flutter"),
+            task(
+                "Publish Cognito hand-off",
+                "Writes the user pool ID and both app client IDs to the job summary, for the owner to copy into the backend repositories. Identifiers, not secrets.",
+                "Hand-off values for the backends",
+                DEPLOY,
+            ),
+            task("Install Flutter", "Pinned Flutter SDK with its cache.", "Setup Flutter", DEPLOY),
             task(
                 "Build the web app",
                 "flutter build web with the optional API_BASE_URL and AI_API_BASE_URL (https only); dev also passes WS_BASE_URL, EVENTS_* and GRAPHQL_URL; prod fails if any dev-only value is set.",
                 "Build Flutter Web",
+                DEPLOY,
             ),
             task(
                 "Upload, invalidate cache",
-                "Reads bucket, distribution and URL from the outputs, runs aws s3 sync --delete and a /* CloudFront invalidation.",
+                "Reads bucket, distribution and URL from the root stack outputs, runs aws s3 sync --delete and a /* CloudFront invalidation.",
                 "Publish web page",
+                DEPLOY,
             ),
             task(
                 "Smoke test the page",
                 "curl with retries for DNS and the invalidation; the page title must be Over-Engineered Calculator.",
                 "Smoke test",
+                DEPLOY,
             ),
             task(
                 "Smoke test the BFF",
                 "POST /auth/refresh without a cookie must answer 401 JSON (up to 10 attempts, 15 s apart).",
                 "Smoke test BFF",
+                DEPLOY,
             ),
         ],
     ),
@@ -346,8 +473,13 @@ stages = {
         "destroy",
         "Checks and AWS login",
         XM,
-        "Refuses the run unless it comes from develop and, for mode destroy, the repository name was typed.",
+        "Refuses the run unless the tool is CloudFormation, it comes from develop and, for mode destroy, the repository name was typed.",
         [
+            task(
+                "Reject the Terraform path",
+                "IAC_TOOL unset or cloudformation passes; terraform fails with 'not supported by this workflow (spec 010)', any other value fails too.",
+                "Reject the Terraform path",
+            ),
             task("Check out the code", "actions/checkout.", "Checkout Repository"),
             task(
                 "Check branch and confirm",
@@ -355,24 +487,14 @@ stages = {
                 "Validate the request",
             ),
             task(
-                "Check variables and secrets",
-                "AWS_REGION, ROLE_ARN and AWS_ACCOUNT_ID must be set in the dev environment.",
-                "Validate environment configuration",
-            ),
-            task(
                 "Install Python script deps",
                 "Python 3.14 and scripts/requirements-dev.txt.",
                 ["Setup Python", "Install script dependencies"],
             ),
             task(
-                "Sign in to AWS with OIDC",
-                "Assumes the dev ROLE_ARN role.",
-                "Configure AWS Credentials",
-            ),
-            task(
-                "Verify the AWS account",
-                "The caller account is masked in the log and must equal AWS_ACCOUNT_ID.",
-                "Verify target AWS account",
+                "Run the front checks",
+                FRONT.format(extra="", checks="; no bucket check: nothing is packaged"),
+                "Front checks",
             ),
         ],
     ),
@@ -381,36 +503,18 @@ stages = {
         "destroy",
         "Find the owning tool",
         XM,
-        "Destroys with the tool that created dev, whatever IAC_TOOL says. Read-only so far.",
+        "Reads who owns dev. Only CloudFormation (or nobody) is accepted. Read-only so far.",
         [
             task(
                 "Detect the owning tool",
-                "iac_owner_guard.py detect prints owner=terraform|cloudformation|none; both (exit 3) or unknown (exit 4) stop the job.",
+                "iac_owner_guard.py detect prints owner=terraform|cloudformation|none. Terraform (exit 5: destroy it by hand with Terragrunt), both (exit 3) or unknown (exit 4) stop the job.",
                 "Detect the owning tool",
             ),
             task(
                 "Say nothing to destroy",
-                "Notice only: neither tool owns resources in dev.",
+                "Notice only: no tool owns stacks in dev; the contract and secret cleanup and the leftover check still run in mode destroy.",
                 "Nothing to destroy",
                 "owner is none",
-            ),
-            task(
-                "Check the Terraform region",
-                "AWS_REGION must equal aws_region in environments/dev/env.hcl.",
-                "Check the Terraform region",
-                OTF,
-            ),
-            task(
-                "Install Terraform, Terragrunt",
-                "Composite action setup-iac.",
-                "Setup IaC Tooling",
-                OTF,
-            ),
-            task(
-                "Count users to be deleted",
-                "Reads the estimated number of users of the dev pool; informational, a failure does not stop the job.",
-                "Show the number of users that would be deleted",
-                "owner is not none (continue-on-error)",
             ),
         ],
     ),
@@ -419,35 +523,41 @@ stages = {
         "destroy",
         "Destroy and verify",
         XM,
-        "Plan mode only shows what would go; destroy mode deletes it and then checks that nothing of this repository is left.",
+        "scripts/cfn_deploy.py destroy, one step: plan only lists; destroy deletes the root stack (nested stacks included), then the certificate stack, then the DNS contract of this repository. Then the leftover check.",
         [
             task(
-                "Plan the destruction",
-                "terragrunt run --all plan -destroy; output kept for the summary.",
-                "Plan the destruction",
-                OTF,
+                "Plan: list what would go",
+                "Lists the root stack, its nested stacks, the certificate stack, the Cognito user count and the DNS contract parameter names in the job summary. Changes nothing.",
+                CFX,
+                "mode is plan",
             ),
             task(
-                "Summarize the plan",
-                "Writes the plan lines and the first 150 resources to the job summary.",
-                "Summary of what would be destroyed",
-                OTF,
+                "Empty bucket, delete root",
+                "Empties the web bucket (all versions), then deletes the root stack, which deletes auth, auth-bff and frontend with it. All dev users go with the pool.",
+                CFX,
+                "mode is destroy",
             ),
             task(
-                "Destroy with Terragrunt",
-                "terragrunt run --all destroy -auto-approve.",
-                "Destroy",
-                "owner is terraform and mode is destroy",
+                "Delete the certificate stack",
+                "Then the us-east-1 certificate stack, with its alert topic and expiry alarms.",
+                CFX,
+                "mode is destroy",
             ),
             task(
-                "CloudFormation plan or delete",
-                "cfn_deploy.py destroy: plan lists the stacks and the user count; destroy empties the web bucket, deletes frontend, auth-bff, cert, auth and force-deletes a client secret left pending deletion.",
-                "CloudFormation destroy (plan or destroy)",
-                "the owning tool is cloudformation",
+                "Force-delete pending secret",
+                "A client secret left pending deletion is deleted for good, because a pending secret keeps its name.",
+                CFX,
+                "mode is destroy",
+            ),
+            task(
+                "Delete the DNS contract",
+                "Last: contract_publisher.py delete-all removes the webpage sub-path of the DNS contract (dev), never the parameters of other producers. The DNS repository then removes the records. The packaging bucket is not touched.",
+                CFX,
+                "mode is destroy",
             ),
             task(
                 "Verify nothing is left",
-                "post_destroy_check.py: tagged resources and untagged kinds, 4 retries 60 s apart; exit 1 when something of the repository is left.",
+                "post_destroy_check.py --strict-secrets: tagged resources, untagged kinds, the stacks (root, nested, certificate) and the contract sub-path; 4 retries 60 s apart; exit 1 when something of the repository is left.",
                 "Verify nothing is left behind",
                 "mode is destroy",
             ),
@@ -513,7 +623,7 @@ stages = {
                 "the token is available",
             ),
             task(
-                "Set up Python, install generator",
+                "Install Python and generator",
                 "Python 3.14 and the hash-pinned generator dependencies.",
                 ["Set up Python", "Install the generator dependencies"],
                 "the token is available",
@@ -626,35 +736,50 @@ stages = {
 
 files = {
     "ci.yml": {
-        "role": "Quality gates: Flutter page, auth BFF, both IaC paths and the deploy scripts. It never touches AWS.",
+        "role": "Quality gates: Flutter page, auth BFF, IaC format and standards (no Route 53, no identifiers, actionlint), Terraform validated offline, the CloudFormation templates and the deploy scripts. It never touches AWS.",
         "triggers": [
             "pull request to develop or main",
             "called by deploy-dev.yml and deploy-prod.yml",
         ],
     },
+    "certificate-dev.yml": {
+        "role": "Entry point of the dev certificate: requests (or finds) the CloudFront certificate and publishes its validation record. Run it, apply the DNS repository, run it again until green, then run Deploy DEV.",
+        "triggers": ["manual (no inputs), from develop; skipped when RUN_CI_ON_GITHUB is 'false'"],
+    },
+    "certificate-prod.yml": {
+        "role": "Entry point of the prod certificate, same sequence as dev: run, apply the DNS repository, run again until green, then run Deploy PROD.",
+        "triggers": ["manual (no inputs), from main; skipped when RUN_CI_ON_GITHUB is 'false'"],
+    },
+    "certificate.yml": {
+        "role": "The reusable certificate run for dev and prod (one job): CloudFormation only (IAC_TOOL=terraform fails in the first step), the us-east-1 certificate stack, the validation kind of the DNS contract and the wait for ACM.",
+        "triggers": ["called by certificate-dev.yml and certificate-prod.yml (input environment)"],
+    },
     "deploy-dev.yml": {
-        "role": "Entry point of dev: runs CI, then the deployment of dev. The deploy job runs on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today).",
+        "role": "Entry point of dev: runs CI, then the deployment of dev. Both jobs run on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today): otherwise a push runs no job at all, not even CI.",
         "triggers": [
-            "push to develop (CI only while DEPLOY_ON_PUSH is not 'true')",
-            "manual (no inputs): always deploys",
+            "push to develop (no job while DEPLOY_ON_PUSH is not 'true')",
+            "manual, input mode = deploy (default), review-only or evidence: always runs CI, then the deployment",
         ],
     },
     "deploy-prod.yml": {
-        "role": "Entry point of prod: runs CI, then the deployment of prod. The deploy job runs on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today).",
+        "role": "Entry point of prod: runs CI, then the deployment of prod. Both jobs run on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today): otherwise a push runs no job at all, not even CI.",
         "triggers": [
-            "push to main (CI only while DEPLOY_ON_PUSH is not 'true')",
-            "manual (no inputs; always deploys; the branch check accepts only main)",
+            "push to main (no job while DEPLOY_ON_PUSH is not 'true')",
+            "manual (no inputs; always runs CI, then deploys; the branch check accepts only main)",
         ],
     },
     "deploy.yml": {
-        "role": "The reusable deployment for dev and prod (one job): Terraform or CloudFormation by IAC_TOOL, then build, publish and smoke tests.",
+        "role": "The reusable deployment for dev and prod (one job): CloudFormation only (IAC_TOOL=terraform fails in the first step), one root stack with nested stacks, the alias kind of the DNS contract, then build, publish and smoke tests.",
         "triggers": [
-            "called by deploy-dev.yml and deploy-prod.yml (input environment), on a manual run or a push with DEPLOY_ON_PUSH = 'true'"
+            "called by deploy-dev.yml and deploy-prod.yml (inputs environment and mode), on a manual run or a push with DEPLOY_ON_PUSH = 'true'"
         ],
     },
     "custom-rules-scan.yml": {
         "role": "Organization custom Checkov rules on the infrastructure code, run with the tool of the private repository nubesegura-checkov-custom-rules at a pinned commit (v1.2.1); the shared workflow of that repository cannot be called from this public repository. A separate workflow: no deployment waits for it; it blocks a merge only if it is made a required status check of the branch.",
-        "triggers": ["pull request to develop or main", "push to develop or main"],
+        "triggers": [
+            "pull request to develop or main, only when templates, modules, environments, parameters, workflows or actions change (a newer run of the same pull request cancels the older)",
+            "push to develop or main, same paths",
+        ],
     },
     "security-scan.yml": {
         "role": "Security scan of the dependencies and the history: template drift, pip-audit, Snyk Open Source, gitleaks and the Dependabot coverage check. Generated from the shared template; separate from CI and the deploys, nothing waits for it.",
@@ -666,7 +791,7 @@ files = {
         ],
     },
     "destroy-dev.yml": {
-        "role": "Manual teardown of dev: plan by default, typed confirmation to destroy. prod has no destroy workflow.",
+        "role": "Manual teardown of dev with CloudFormation only: plan by default, typed confirmation to destroy; the root stack, then the certificate stack, then the DNS contract of this repository. prod has no destroy workflow.",
         "triggers": ["manual (inputs mode = plan|destroy, confirm), from develop only"],
     },
 }

@@ -4,17 +4,20 @@ The same infrastructure can be deployed with Terraform (Terragrunt) or with Clou
 under the same resource names, so the two tools must never manage one environment at the same time.
 The owner is detected from what exists (no marker tag):
 
-* CloudFormation owns it when any stack of templates/stacks.json for the environment exists, in
-either
-  Region, in any status except DELETE_COMPLETE (ROLLBACK_COMPLETE, REVIEW_IN_PROGRESS, DELETE_FAILED
-  and every *_IN_PROGRESS count as present).
-* Terraform owns it when the state object of any Terragrunt unit exists and holds at least one
-managed
-  resource. The state is streamed into memory only to count resources; it is never written to disk
-  or printed. A missing object or bucket (NoSuchKey, NoSuchBucket) counts as no state.
+* CloudFormation owns it when the root stack or the certificate stack of templates/stacks.json
+  for the environment exists, in its own Region, in any status except DELETE_COMPLETE
+  (ROLLBACK_COMPLETE, REVIEW_IN_PROGRESS, DELETE_FAILED and every *_IN_PROGRESS count as present).
+  The stacks of the old four-stack layout (legacyStacks) are only reported, they own nothing: the
+  old-layout check itself is scripts/front_checks.py.
+* Terraform owns it when the state object of any of the four Terragrunt units exists and holds at
+  least one managed resource, in the bucket named by the SSM parameter of stacks.json
+  (terraformStateBucketParameter, read in the state Region; the name is masked, never printed and
+  never derived from a pattern). The state is streamed into memory only to count resources; it is
+  never written to disk or printed. A missing object or bucket (NoSuchKey, NoSuchBucket) counts as
+  no state.
 
-Any other answer (AccessDenied, throttling, a network error, a malformed response, an oversized
-state) stops the guard: it never guesses.
+Any other answer (AccessDenied, throttling, a network error, a missing or empty SSM parameter, a
+malformed response, an oversized state) stops the guard: it never guesses.
 
 Command line (read-only; credentials come from the environment or --profile):
 
@@ -120,14 +123,38 @@ def cloudformation_stacks_present(
     return present
 
 
-def _account_id(factory: ClientFactory, region: str) -> str:
+def legacy_stacks_present(
+    data: Mapping[str, Any], env: str, factory: ClientFactory
+) -> list[tuple[str, str]]:
+    """(stack name, status) of the old-layout stacks that exist; reported, never an owner."""
+    entries = [
+        {"stack": legacy["stack"], "region": legacy["region"]}
+        for legacy in data.get("legacyStacks", {}).get(env, [])
+    ]
+    return cloudformation_stacks_present(entries, factory)
+
+
+def state_bucket(data: Mapping[str, Any], factory: ClientFactory, mask_stream: TextIO) -> str:
+    """The Terraform state bucket named by SSM; masked before any use, never printed again."""
+    parameter = str(data["terraformStateBucketParameter"])
+    region = str(data["terraformStateRegion"])
     try:
-        account = factory("sts", region).get_caller_identity().get("Account")
-    except (ClientError, BotoCoreError) as exc:
-        raise GuardError("cannot read the caller account (sts get-caller-identity)") from exc
-    if not (isinstance(account, str) and account.isdigit() and len(account) == 12):
-        raise GuardError("malformed caller identity")
-    return account
+        bucket = factory("ssm", region).get_parameter(Name=parameter)["Parameter"]["Value"]
+    except ClientError as exc:
+        next_step = (
+            "; the account tfstate add-on is missing: owner action"
+            if error_code(exc) == "ParameterNotFound"
+            else ""
+        )
+        raise GuardError(
+            f"cannot read SSM parameter {parameter}: {error_code(exc)}{next_step}"
+        ) from exc
+    except (BotoCoreError, KeyError, TypeError) as exc:
+        raise GuardError(f"cannot read SSM parameter {parameter}") from exc
+    if not (isinstance(bucket, str) and bucket):
+        raise GuardError(f"SSM parameter {parameter} is empty")
+    print(f"::add-mask::{bucket}", file=mask_stream)
+    return bucket
 
 
 def _count_managed(state_text: str) -> int:
@@ -142,14 +169,12 @@ def _count_managed(state_text: str) -> int:
 
 
 def terraform_units_with_resources(
-    data: Mapping[str, Any], env: str, factory: ClientFactory
+    data: Mapping[str, Any], env: str, factory: ClientFactory, mask_stream: TextIO
 ) -> list[tuple[str, int]]:
     """(unit, managed resource count) of every unit whose state holds resources. Nothing is
     written."""
     region = str(data["terraformStateRegion"])
-    bucket = str(data["terraformStateBucketPattern"]).format(
-        region_code=region.replace("-", ""), env=env, account_id=_account_id(factory, region)
-    )
+    bucket = state_bucket(data, factory, mask_stream)
     s3 = factory("s3", region)
     owned: list[tuple[str, int]] = []
     for unit in data["terraformUnits"]:
@@ -190,7 +215,7 @@ def decide(tool: str, env: str, cfn_present: bool, tf_present: bool) -> tuple[in
         return EXIT_ALLOWED, f"Owner of {env}: {owner}. Requested tool: {tool}. Allowed."
     message = (
         f"The {env} environment is deployed with {owner}. Destroy it with that tool "
-        f"(Destroy DEV detects the owner and uses {owner}) before switching to {tool}."
+        f"(Destroy DEV detects the owner and uses {owner}) before deploying with {tool}."
     )
     if env == "prod":
         message += (
@@ -206,20 +231,25 @@ def detect_owner(stacks: list[tuple[str, str]], units: list[tuple[str, int]]) ->
 
 
 def _inspect(
-    env: str, stacks_file: Path, factory: ClientFactory
-) -> tuple[list[tuple[str, str]], list[tuple[str, int]]]:
+    env: str, stacks_file: Path, factory: ClientFactory, mask_stream: TextIO
+) -> tuple[list[tuple[str, str]], list[tuple[str, int]], list[tuple[str, str]]]:
     try:
         data, entries = load_stacks(env, stacks_file)
         return (
             cloudformation_stacks_present(entries, factory),
-            terraform_units_with_resources(data, env, factory),
+            terraform_units_with_resources(data, env, factory, mask_stream),
+            legacy_stacks_present(data, env, factory),
         )
     except (ConfigError, KeyError, TypeError) as exc:
         raise GuardError(f"cannot read {stacks_file.name}: {exc}") from exc
 
 
 def _report(
-    env: str, stacks: list[tuple[str, str]], units: list[tuple[str, int]], stream: TextIO
+    env: str,
+    stacks: list[tuple[str, str]],
+    units: list[tuple[str, int]],
+    legacy: list[tuple[str, str]],
+    stream: TextIO,
 ) -> None:
     print(f"CloudFormation stacks present in {env}: {len(stacks)}", file=stream)
     for name, status in stacks:
@@ -227,6 +257,9 @@ def _report(
     print(f"Terraform units with resources in {env}: {len(units)}", file=stream)
     for unit, count in units:
         print(f"  {unit}: {count} resources", file=stream)
+    print(f"Old-layout stacks present in {env} (not an owner): {len(legacy)}", file=stream)
+    for name, status in legacy:
+        print(f"  {name} ({status})", file=stream)
 
 
 def command_check(
@@ -238,13 +271,13 @@ def command_check(
         print(f"::error::{exc}")
         return EXIT_UNREADABLE
     try:
-        stacks, units = _inspect(args.env, args.stacks_file, factory)
+        stacks, units, legacy = _inspect(args.env, args.stacks_file, factory, sys.stdout)
     except GuardError as exc:
         print(
             f"::error::Owner guard cannot determine the owner of {args.env}: {exc}. Failing closed."
         )
         return EXIT_UNREADABLE
-    _report(args.env, stacks, units, sys.stdout)
+    _report(args.env, stacks, units, legacy, sys.stdout)
     code, message = decide(tool, args.env, bool(stacks), bool(units))
     print(message if code == EXIT_ALLOWED else f"::error::{message}")
     return code
@@ -255,7 +288,7 @@ def command_detect(
 ) -> int:
     del environ
     try:
-        stacks, units = _inspect(args.env, args.stacks_file, factory)
+        stacks, units, legacy = _inspect(args.env, args.stacks_file, factory, sys.stderr)
     except GuardError as exc:
         print(
             f"::error::Owner guard cannot determine the owner of {args.env}: {exc}. Failing "
@@ -263,7 +296,7 @@ def command_detect(
             file=sys.stderr,
         )
         return EXIT_UNREADABLE
-    _report(args.env, stacks, units, sys.stderr)
+    _report(args.env, stacks, units, legacy, sys.stderr)
     owner = detect_owner(stacks, units)
     print(f"owner={owner}")
     if owner == "both":

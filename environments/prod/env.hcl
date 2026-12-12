@@ -11,11 +11,8 @@ locals {
   local_secrets = try(yamldecode(file("${dirname(find_in_parent_folders("env.hcl"))}/secrets.yml")), {})
 
   # --- Web page ---
-  # The hosted zone (nube-segura.com, GitHub environment variable ROUTE53_ZONE_ID)
-  # must live in this environment's account. The API of the sls version allows this
-  # origin through CORS (cors_allow_origin in its env.hcl).
+  # The API of the sls version allows this origin through CORS (cors_allow_origin in its env.hcl).
   web_domain_name = "over-engineered-simple-calculator.nube-segura.com"
-  route53_zone_id = get_env("ROUTE53_ZONE_ID", try(local.local_secrets.ROUTE53_ZONE_ID, ""))
 
   # Existing WAFv2 web ACL (CloudFront scope, us-east-1) created outside this
   # repository; GitHub environment variable WAF_WEB_ACL_ARN. The deploy fails when empty.

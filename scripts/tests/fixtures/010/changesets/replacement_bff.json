@@ -1,0 +1,28 @@
+{
+  "description": "Replacement inside AuthBffStack",
+  "root": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AuthBffStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "Replacement": "False",
+        "ChangeSetId": "nested-AuthBffStack"
+      }
+    }
+  ],
+  "nested": {
+    "nested-AuthBffStack": [
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Modify",
+          "LogicalResourceId": "FunctionRole",
+          "ResourceType": "AWS::IAM::Role",
+          "Replacement": "True"
+        }
+      }
+    ]
+  }
+}
