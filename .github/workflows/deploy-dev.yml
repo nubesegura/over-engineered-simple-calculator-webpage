@@ -2,7 +2,8 @@ name: Deploy DEV
 
 # Gitflow: every push to develop deploys dev (only when the repository variable DEPLOY_ON_PUSH is 'true'; otherwise a push runs no job, not even CI; a manual run always runs CI and then deploys) with CloudFormation (IAC_TOOL of the
 # dev GitHub environment must be cloudformation or unset; see deploy.yml). A manual run can also choose the mode
-# review-only or evidence (change set and guard only, nothing executed).
+# review-only or evidence (change set and guard only, nothing executed), or check-nested-policy (spec 010 task 6.6:
+# the prod nested stack policies are tried on the dev nested stacks with this role, then allow-all is restored).
 on:
   push:
     branches:
@@ -10,12 +11,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "deploy (default), review-only (change set and guard, nothing executed) or evidence (review-only plus the OD10-1 evidence)"
+        description: "deploy (default), review-only (change set and guard, nothing executed), evidence (review-only plus the OD10-1 evidence) or check-nested-policy (nested stack policy rehearsal)"
         type: choice
         options:
           - deploy
           - review-only
           - evidence
+          - check-nested-policy
         default: deploy
 
 permissions:

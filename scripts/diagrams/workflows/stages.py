@@ -28,6 +28,7 @@ DM = "ubuntu-latest, 90 min, environment: dev|prod, concurrency iac-<env> (queue
 XM = "ubuntu-latest, 120 min, environment: dev, concurrency iac-dev (shared with Deploy DEV and Certificate DEV)"
 CM = "ubuntu-latest, 60 min, environment: dev|prod, concurrency iac-<env> (queued, never cancelled; shared with the deployment and, in dev, Destroy DEV); skipped when the repository variable RUN_CI_ON_GITHUB is 'false'"
 DEPLOY = "mode is deploy"
+NOCHECK = "mode is not check-nested-policy"
 CFD = "CloudFormation deploy"
 CFX = "CloudFormation destroy (plan or destroy)"
 CERT = "Certificate stack"
@@ -335,7 +336,7 @@ stages = {
             ),
             task(
                 "Check the mode",
-                "deploy (default), review-only or evidence; the last two exist for dev only.",
+                "deploy (default), review-only, evidence or check-nested-policy; the last three exist for dev only.",
                 "Validate the mode",
             ),
             task(
@@ -352,6 +353,7 @@ stages = {
                 "Install SAM CLI",
                 "SAM CLI in its own virtual environment; only the sam command goes on the PATH.",
                 "Setup SAM CLI",
+                NOCHECK,
             ),
             task(
                 "Run the front checks",
@@ -373,32 +375,31 @@ stages = {
         "deploy",
         "Root and nested stacks",
         DM,
-        "scripts/cfn_deploy.py deploy, one step in this order: certificate check, packaging, one root change set with the nested change sets, guard, execute, prod hardening, alias contract; then the contract document is uploaded.",
+        "scripts/cfn_deploy.py deploy, one step in this order: certificate check, packaging, one root change set with the nested change sets, guard, execute, prod hardening, alias contract; then the contract document is uploaded. Mode check-nested-policy (dev) runs only the nested stack policy check instead.",
         [
             task(
-                "Check the certificate",
-                "SUPPORT_EMAIL (and in prod WAF_WEB_ACL_ARN) must be set. The CertificateArn output of the us-east-1 certificate stack must name an ISSUED certificate for the web domain; otherwise stop and run the Certificate workflow first. Mode evidence uses a placeholder ARN of the right shape instead.",
+                "Check certificate, root, pool",
+                "SUPPORT_EMAIL (and in prod WAF_WEB_ACL_ARN) must be set. The CertificateArn output of the us-east-1 certificate stack must name an ISSUED certificate for the web domain; otherwise stop and run the Certificate workflow first. Mode evidence uses a placeholder ARN of the right shape instead. Then the root stack status (ROLLBACK_COMPLETE is deleted and recreated only with --recover-rollback, dev deploy mode); prod adds a read-only drift report; a user pool with the environment's name that is not the root stack's pool stops the run.",
                 CFD,
-            ),
-            task(
-                "Check root status, orphan pool",
-                "Root stack status (ROLLBACK_COMPLETE is deleted and recreated only with --recover-rollback, dev deploy mode); prod adds a read-only drift report; a user pool with the environment's name that is not the root stack's pool stops the run.",
-                CFD,
+                NOCHECK,
             ),
             task(
                 "Package with SAM",
                 "cfn_package.py: sam build and sam package of templates/root.yaml; the nested templates and the BFF code go to the account add-on artifacts bucket named by SSM.",
                 CFD,
+                NOCHECK,
             ),
             task(
                 "Create the nested change set",
                 "One CreateChangeSet on the root stack with IncludeNestedStacks (auth, auth-bff, frontend), then an integrity check of every nested template.",
                 CFD,
+                NOCHECK,
             ),
             task(
                 "Guard the change sets",
                 "cfn_guard.py refuses any replacement or removal in the root and nested change sets; a refused change set is deleted, and so is the empty root a first create leaves. Modes review-only and evidence stop here (evidence prints the OD10-1 evidence).",
                 CFD,
+                NOCHECK,
             ),
             task(
                 "Execute the root change set",
@@ -419,10 +420,16 @@ stages = {
                 DEPLOY,
             ),
             task(
+                "Check nested stack policies",
+                "cfn_deploy.py check-nested-policy (dev only, root stack must be deployed): for each nested stack sets the prod nested stack policy with the deploy role, reads it back and restores allow-all (only after a successful set); a refusal or an empty read-back is a warning (AD-P1), any other error fails. The job summary always gets the outcome per nested stack.",
+                ["Check the nested stack policies", "Nested policy summary"],
+                "mode is check-nested-policy (summary also after a red step)",
+            ),
+            task(
                 "Upload the contract document",
                 "Artifact dns-contract-alias-<env> (names and targets of public records only), kept 7 days; nothing to upload is not an error.",
                 "Upload the contract document",
-                "not cancelled (also after a red step)",
+                "not cancelled (also after a red step), mode is not check-nested-policy",
                 always=True,
             ),
         ],
@@ -758,7 +765,7 @@ files = {
         "role": "Entry point of dev: runs CI, then the deployment of dev. Both jobs run on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today): otherwise a push runs no job at all, not even CI.",
         "triggers": [
             "push to develop (no job while DEPLOY_ON_PUSH is not 'true')",
-            "manual, input mode = deploy (default), review-only or evidence: always runs CI, then the deployment",
+            "manual, input mode = deploy (default), review-only, evidence or check-nested-policy: always runs CI, then the deployment",
         ],
     },
     "deploy-prod.yml": {

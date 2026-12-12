@@ -70,7 +70,7 @@ details{background:var(--panel);border:1px solid var(--line);margin-bottom:8px;p
 const DATA = {
  "title": "Web page: GitHub Actions pipelines",
  "subtitle": "Ten workflows: CI, Certificate DEV and PROD with the reusable certificate run, Deploy DEV and PROD with the reusable deployment, Destroy DEV, the custom rules scan and the security scan",
- "asOf": "2026-12-11",
+ "asOf": "2026-12-12",
  "source": ".github/workflows/*.yml, .github/actions/front-checks and setup-iac, and scripts/ (working tree of spec 010); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit c39cd671908760a22695152bf11cb70718078bfc",
  "files": {
   "ci.yml": {
@@ -110,7 +110,7 @@ const DATA = {
    "role": "Entry point of dev: runs CI, then the deployment of dev. Both jobs run on a manual run, or on a push only when the repository variable DEPLOY_ON_PUSH is 'true' (false today): otherwise a push runs no job at all, not even CI.",
    "triggers": [
     "push to develop (no job while DEPLOY_ON_PUSH is not 'true')",
-    "manual, input mode = deploy (default), review-only or evidence: always runs CI, then the deployment"
+    "manual, input mode = deploy (default), review-only, evidence or check-nested-policy: always runs CI, then the deployment"
    ],
    "calls": [
     "ci.yml",
@@ -709,7 +709,7 @@ const DATA = {
       "Reject the Terraform path"
      ],
      "lines": [
-      50
+      52
      ]
     },
     {
@@ -719,17 +719,17 @@ const DATA = {
       "Checkout Repository"
      ],
      "lines": [
-      64
+      66
      ]
     },
     {
      "t": "Check the mode",
-     "do": "deploy (default), review-only or evidence; the last two exist for dev only.",
+     "do": "deploy (default), review-only, evidence or check-nested-policy; the last three exist for dev only.",
      "steps": [
       "Validate the mode"
      ],
      "lines": [
-      67
+      69
      ]
     },
     {
@@ -739,7 +739,7 @@ const DATA = {
       "Validate build inputs"
      ],
      "lines": [
-      90
+      92
      ]
     },
     {
@@ -750,8 +750,8 @@ const DATA = {
       "Install script dependencies"
      ],
      "lines": [
-      120,
-      127
+      122,
+      129
      ]
     },
     {
@@ -760,8 +760,9 @@ const DATA = {
      "steps": [
       "Setup SAM CLI"
      ],
+     "if": "mode is not check-nested-policy",
      "lines": [
-      132
+      134
      ]
     },
     {
@@ -771,7 +772,7 @@ const DATA = {
       "Front checks"
      ],
      "lines": [
-      142
+      145
      ]
     },
     {
@@ -781,7 +782,7 @@ const DATA = {
       "Owner guard"
      ],
      "lines": [
-      157
+      160
      ]
     }
    ]
@@ -791,26 +792,17 @@ const DATA = {
    "job": "deploy",
    "name": "Root and nested stacks",
    "meta": "ubuntu-latest, 90 min, environment: dev|prod, concurrency iac-<env> (queued, never cancelled; shared with the Certificate workflow and, in dev, Destroy DEV)",
-   "summary": "scripts/cfn_deploy.py deploy, one step in this order: certificate check, packaging, one root change set with the nested change sets, guard, execute, prod hardening, alias contract; then the contract document is uploaded.",
+   "summary": "scripts/cfn_deploy.py deploy, one step in this order: certificate check, packaging, one root change set with the nested change sets, guard, execute, prod hardening, alias contract; then the contract document is uploaded. Mode check-nested-policy (dev) runs only the nested stack policy check instead.",
    "tasks": [
     {
-     "t": "Check the certificate",
-     "do": "SUPPORT_EMAIL (and in prod WAF_WEB_ACL_ARN) must be set. The CertificateArn output of the us-east-1 certificate stack must name an ISSUED certificate for the web domain; otherwise stop and run the Certificate workflow first. Mode evidence uses a placeholder ARN of the right shape instead.",
+     "t": "Check certificate, root, pool",
+     "do": "SUPPORT_EMAIL (and in prod WAF_WEB_ACL_ARN) must be set. The CertificateArn output of the us-east-1 certificate stack must name an ISSUED certificate for the web domain; otherwise stop and run the Certificate workflow first. Mode evidence uses a placeholder ARN of the right shape instead. Then the root stack status (ROLLBACK_COMPLETE is deleted and recreated only with --recover-rollback, dev deploy mode); prod adds a read-only drift report; a user pool with the environment's name that is not the root stack's pool stops the run.",
      "steps": [
       "CloudFormation deploy"
      ],
+     "if": "mode is not check-nested-policy",
      "lines": [
-      177
-     ]
-    },
-    {
-     "t": "Check root status, orphan pool",
-     "do": "Root stack status (ROLLBACK_COMPLETE is deleted and recreated only with --recover-rollback, dev deploy mode); prod adds a read-only drift report; a user pool with the environment's name that is not the root stack's pool stops the run.",
-     "steps": [
-      "CloudFormation deploy"
-     ],
-     "lines": [
-      177
+      180
      ]
     },
     {
@@ -819,8 +811,9 @@ const DATA = {
      "steps": [
       "CloudFormation deploy"
      ],
+     "if": "mode is not check-nested-policy",
      "lines": [
-      177
+      180
      ]
     },
     {
@@ -829,8 +822,9 @@ const DATA = {
      "steps": [
       "CloudFormation deploy"
      ],
+     "if": "mode is not check-nested-policy",
      "lines": [
-      177
+      180
      ]
     },
     {
@@ -839,8 +833,9 @@ const DATA = {
      "steps": [
       "CloudFormation deploy"
      ],
+     "if": "mode is not check-nested-policy",
      "lines": [
-      177
+      180
      ]
     },
     {
@@ -851,7 +846,7 @@ const DATA = {
      ],
      "if": "mode is deploy",
      "lines": [
-      177
+      180
      ]
     },
     {
@@ -862,7 +857,7 @@ const DATA = {
      ],
      "if": "prod, mode deploy",
      "lines": [
-      177
+      180
      ]
     },
     {
@@ -873,7 +868,20 @@ const DATA = {
      ],
      "if": "mode is deploy",
      "lines": [
-      177
+      180
+     ]
+    },
+    {
+     "t": "Check nested stack policies",
+     "do": "cfn_deploy.py check-nested-policy (dev only, root stack must be deployed): for each nested stack sets the prod nested stack policy with the deploy role, reads it back and restores allow-all (only after a successful set); a refusal or an empty read-back is a warning (AD-P1), any other error fails. The job summary always gets the outcome per nested stack.",
+     "steps": [
+      "Check the nested stack policies",
+      "Nested policy summary"
+     ],
+     "if": "mode is check-nested-policy (summary also after a red step)",
+     "lines": [
+      201,
+      209
      ]
     },
     {
@@ -882,10 +890,10 @@ const DATA = {
      "steps": [
       "Upload the contract document"
      ],
-     "if": "not cancelled (also after a red step)",
+     "if": "not cancelled (also after a red step), mode is not check-nested-policy",
      "always": true,
      "lines": [
-      195
+      227
      ]
     }
    ]
@@ -905,7 +913,7 @@ const DATA = {
      ],
      "if": "mode is deploy",
      "lines": [
-      210
+      242
      ]
     },
     {
@@ -916,7 +924,7 @@ const DATA = {
      ],
      "if": "mode is deploy",
      "lines": [
-      243
+      275
      ]
     },
     {
@@ -927,7 +935,7 @@ const DATA = {
      ],
      "if": "mode is deploy",
      "lines": [
-      251
+      283
      ]
     },
     {
@@ -938,7 +946,7 @@ const DATA = {
      ],
      "if": "mode is deploy",
      "lines": [
-      305
+      337
      ]
     },
     {
@@ -949,7 +957,7 @@ const DATA = {
      ],
      "if": "mode is deploy",
      "lines": [
-      320
+      352
      ]
     },
     {
@@ -960,7 +968,7 @@ const DATA = {
      ],
      "if": "mode is deploy",
      "lines": [
-      342
+      374
      ]
     }
    ]
@@ -2294,7 +2302,8 @@ const DATA = {
      ],
      "via": "deploy-dev.yml",
      "skip": [
-      6
+      5,
+      7
      ]
     },
     {
@@ -2384,7 +2393,8 @@ const DATA = {
      ],
      "via": "deploy-dev.yml",
      "skip": [
-      6
+      5,
+      7
      ],
      "note": "A change set with only additions or in-place changes is executed; a root without changes is left alone."
     },
@@ -2475,9 +2485,112 @@ const DATA = {
      ],
      "via": "deploy-dev.yml",
      "skip": [
+      4,
       5,
       6,
       7
+     ]
+    },
+    {
+     "id": "dweb",
+     "stage": "d_web",
+     "lane": 0,
+     "after": [
+      "diac"
+     ],
+     "via": "deploy-dev.yml",
+     "outcome": "skipped",
+     "note": "Skipped: every step needs mode deploy."
+    }
+   ]
+  },
+  {
+   "id": "dev-nested-policy",
+   "group": "Deploy DEV",
+   "title": "Manual run, nested policy check",
+   "desc": "Run workflow on develop with mode check-nested-policy; the dev root stack is deployed. No SAM setup, no change set, no build.",
+   "result": "Green: each prod nested stack policy is set on its dev nested stack, read back and replaced by allow-all again; a refusal is a warning (AD-P1). The job summary lists the outcome per nested stack.",
+   "trigger": {
+    "type": "manual",
+    "title": "Run Deploy DEV",
+    "ref": "develop",
+    "inputs": [
+     "mode = check-nested-policy",
+     "IAC_TOOL (dev environment) unset = cloudformation"
+    ],
+    "entry": "deploy-dev.yml"
+   },
+   "stages": [
+    {
+     "id": "flutter",
+     "stage": "ci_flutter",
+     "lane": 0,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "bff",
+     "stage": "ci_bff",
+     "lane": 1,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "iac",
+     "stage": "ci_iac",
+     "lane": 2,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "tfv",
+     "stage": "ci_tfv",
+     "lane": 3,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "cfn",
+     "stage": "ci_cfn",
+     "lane": 4,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "scr",
+     "stage": "ci_scr",
+     "lane": 5,
+     "via": "deploy-dev.yml"
+    },
+    {
+     "id": "dguard",
+     "stage": "d_guard",
+     "lane": 0,
+     "after": [
+      "flutter",
+      "bff",
+      "iac",
+      "tfv",
+      "cfn",
+      "scr"
+     ],
+     "via": "deploy-dev.yml",
+     "skip": [
+      5
+     ]
+    },
+    {
+     "id": "diac",
+     "stage": "d_iac",
+     "lane": 0,
+     "after": [
+      "dguard"
+     ],
+     "via": "deploy-dev.yml",
+     "skip": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8
      ]
     },
     {
@@ -3320,7 +3433,7 @@ const DATA = {
      ],
      "via": "deploy-dev.yml",
      "outcome": "failed",
-     "failAt": 4,
+     "failAt": 3,
      "note": "cfn_guard.py refuses it; no exception list exists."
     },
     {
@@ -3412,7 +3525,8 @@ const DATA = {
      ],
      "via": "deploy-dev.yml",
      "skip": [
-      6
+      5,
+      7
      ],
      "note": "cfn_deploy.py deletes the ROLLBACK_COMPLETE root, then creates it with a new change set."
     },
@@ -3503,7 +3617,8 @@ const DATA = {
      ],
      "via": "deploy-dev.yml",
      "skip": [
-      6
+      5,
+      7
      ]
     },
     {
@@ -3698,7 +3813,10 @@ const DATA = {
      "after": [
       "dguard"
      ],
-     "via": "deploy-prod.yml"
+     "via": "deploy-prod.yml",
+     "skip": [
+      7
+     ]
     },
     {
      "id": "dweb",

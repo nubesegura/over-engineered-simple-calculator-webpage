@@ -282,6 +282,7 @@ class Deployer:
         self.sleep = sleep
         self.monotonic = monotonic
         self.profile = profile
+        self.policy_was_set = False  # True once a SetStackPolicy call has succeeded (last call)
         try:
             self.data, self.entries = load_stacks(env, stacks_file)
         except ConfigError as exc:
@@ -691,7 +692,16 @@ class Deployer:
     # -- hardening, nested policies (prod) -----------------------------------
     def apply_policy(self, client: Any, stack: str, policy: dict[str, Any]) -> None:
         """Set a stack policy and read it back; a policy that is missing afterwards is an error."""
-        client.set_stack_policy(StackName=stack, StackPolicyBody=json.dumps(policy))
+        # A definite ClientError changed nothing; any other failure may have applied the policy.
+        self.policy_was_set = False
+        try:
+            client.set_stack_policy(StackName=stack, StackPolicyBody=json.dumps(policy))
+        except ClientError:
+            raise
+        except Exception:
+            self.policy_was_set = True
+            raise
+        self.policy_was_set = True
         body = client.get_stack_policy(StackName=stack).get("StackPolicyBody")
         if not body:
             raise PolicyNotKeptError("the stack policy could not be read back")
@@ -750,7 +760,8 @@ class Deployer:
 
     def check_nested_policy(self) -> None:
         """Dev rehearsal: the prod nested policies on the dev nested stacks, read back, then an
-        allow-all policy again (also when a policy was refused)."""
+        allow-all policy again. The restore runs only when the set call succeeded: a refused or
+        denied set changed nothing, and the restore would be refused or denied the same way."""
         if self.env != "dev":
             raise DeployError("check-nested-policy is only allowed in dev")
         root = self.entry_of(ROOT_UNIT)
@@ -761,6 +772,7 @@ class Deployer:
         for logical, name in NESTED_POLICY_FILES.items():
             if logical not in nested:
                 raise DeployError(f"the root stack has no nested stack {logical}")
+            self.policy_was_set = False
             try:
                 reason = self.try_nested_policy(client, logical, nested[logical], name)
                 if reason is None:
@@ -771,7 +783,8 @@ class Deployer:
                         f"kept ({reason}): AD-P1 applies"
                     )
             finally:
-                self.restore_policy(client, logical, nested[logical])
+                if self.policy_was_set:
+                    self.restore_policy(client, logical, nested[logical])
 
     def restore_policy(self, client: Any, logical: str, stack: str) -> None:
         try:
@@ -779,7 +792,7 @@ class Deployer:
         except (ClientError, BotoCoreError, DeployError) as exc:
             raise DeployError(
                 f"the allow-all policy of {logical} could not be restored ({reason_of(exc)}): "
-                "fix it by hand"
+                f"check the stack policy of {logical} by hand"
             ) from exc
 
     # -- deploy -------------------------------------------------------------
