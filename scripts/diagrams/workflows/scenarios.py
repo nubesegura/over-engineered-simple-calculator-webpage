@@ -910,13 +910,23 @@ def ss(
     fail: str | None = None,
     at: int | None = None,
     note: str | None = None,
+    snyk: bool = False,
 ) -> None:
-    """One run of the security scan: five parallel jobs; fail/at = the job that fails and its 0-based task."""
+    """One run of the security scan: four parallel jobs and Snyk after pip-audit.
+
+    fail/at = the job that fails and its 0-based task; snyk = SKIP_SNYK is 'false' (Snyk opted in).
+    """
     out: list[dict[str, Any]] = []
     for lane, (i, st) in enumerate(SS_JOBS):
         d: dict[str, Any] = {"id": i, "stage": st, "lane": lane, "via": SS}
         if i == fail:
             d.update(outcome="failed", failAt=at, note=note)
+        if i == "snyk":
+            d["after"] = ["pip"]
+            if not snyk:
+                d.update(outcome="skipped", note="Skipped: SKIP_SNYK is not 'false'.")
+            elif fail == "pip":
+                d.update(outcome="skipped", note="Skipped: pip-audit failed.")
         out.append(d)
     tt = "Pull request" if ttype == "pr" else f"Push to {ref}"
     add(id, "Security scan", title, desc, res, ttype, tt, ref, inputs, SS, out)
@@ -925,11 +935,21 @@ def ss(
 ss(
     "ss-pr",
     "Pull request, all green",
-    'A pull request to develop or main. The five jobs run in parallel. Without SNYK_TOKEN the Snyk job writes the warning "SNYK_TOKEN is not set" and passes; gitleaks scans only the commits of the pull request.',
+    "A pull request to develop or main. Four jobs run in parallel; gitleaks scans only the commits of the pull request. SKIP_SNYK is not 'false', so pip-audit writes a notice and the Snyk job is skipped.",
+    "Four green checks and Snyk skipped. Nothing is deployed.",
+    "pr",
+    "to develop or main",
+    ["CHECKOV_RULES_READ_TOKEN set", "SKIP_SNYK unset or not 'false'"],
+)
+ss(
+    "ss-snyk",
+    "Snyk opted in",
+    "The repository variable SKIP_SNYK is 'false'. Snyk Open Source starts only after pip-audit passes. Without SNYK_TOKEN the Snyk job writes the warning \"SNYK_TOKEN is not set\" and passes.",
     "Five green checks. Nothing is deployed.",
     "pr",
     "to develop or main",
-    ["CHECKOV_RULES_READ_TOKEN set", "SNYK_TOKEN not set (warning only)"],
+    ["CHECKOV_RULES_READ_TOKEN set", "SKIP_SNYK = 'false'", "SNYK_TOKEN not set (warning only)"],
+    snyk=True,
 )
 ss(
     "ss-leak",
@@ -947,7 +967,7 @@ ss(
     "ss-pip",
     "Vulnerable Python dependency",
     "pip-audit finds a known vulnerability in a package of a manifest (src/auth_bff, scripts or scripts/e2e) and the ignore list has no valid entry for it.",
-    "Red until the package is updated or a reviewed, expiring ignore entry is added; the other jobs still finish. Deduced, not observed.",
+    "Red until the package is updated or a reviewed, expiring ignore entry is added; the other jobs still finish and Snyk does not start. Deduced, not observed.",
     "pr",
     "to develop or main",
     ["CHECKOV_RULES_READ_TOKEN set"],
@@ -971,7 +991,7 @@ ss(
     "ss-dependabot",
     "Pull request from Dependabot",
     "Dependabot pull requests have no access to the Actions secrets, so the rules token is empty.",
-    "The drift job warns in its summary and skips its checks (they run again after the merge); the other four jobs run as usual.",
+    "The drift job warns in its summary and skips its checks (they run again after the merge); the other jobs run as usual.",
     "pr",
     "to develop",
     ["CHECKOV_RULES_READ_TOKEN not available (Dependabot or fork)"],
@@ -981,7 +1001,7 @@ DATA: dict[str, Any] = {
     "title": "Web page: GitHub Actions pipelines",
     "subtitle": "Ten workflows: CI, Certificate DEV and PROD with the reusable certificate run, Deploy DEV and PROD with the reusable deployment, Destroy DEV, the custom rules scan and the security scan",
     "asOf": "2026-12-12",
-    "source": ".github/workflows/*.yml, .github/actions/front-checks and setup-iac, and scripts/ (working tree of spec 010); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit c39cd671908760a22695152bf11cb70718078bfc",
+    "source": ".github/workflows/*.yml, .github/actions/front-checks and setup-iac, and scripts/ (working tree of spec 010); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit fadc158a8d7f50960af79728287fe3b2be4857a6",
     "files": files,
     "stages": stages,
     "scenarios": sc,
