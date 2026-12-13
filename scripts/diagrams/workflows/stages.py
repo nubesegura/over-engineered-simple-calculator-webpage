@@ -610,7 +610,7 @@ stages = {
             ),
         ],
     ),
-    # ------------------------------------------------------------------ security-scan.yml (five parallel jobs)
+    # ------------------------------------------------------------------ security-scan.yml (four parallel jobs; Snyk after pip-audit)
     "ss_drift": stage(
         "security-scan.yml",
         "drift",
@@ -665,14 +665,20 @@ stages = {
                 "pip-audit over each manifest found; any known vulnerability not in the reviewed ignore list (reason and expiry of at most 90 days) fails the job.",
                 "Audit every dependency manifest",
             ),
+            task(
+                "Report that Snyk is skipped",
+                "A notice in the log and the job summary: Snyk is skipped until the repository variable SKIP_SNYK is set to 'false'.",
+                "Report that Snyk is skipped",
+                "SKIP_SNYK is not 'false'",
+            ),
         ],
     ),
     "ss_snyk": stage(
         "security-scan.yml",
         "snyk",
         "Snyk Open Source",
-        "ubuntu-latest, 45 min, Python 3.14; public repository: runs on every event",
-        "Snyk Open Source test of every manifest. Without the secret SNYK_TOKEN it only warns.",
+        "ubuntu-latest, 45 min, Python 3.14; needs pip-audit; opt-in: runs only when the repository variable SKIP_SNYK is 'false' (unset means skipped)",
+        "Snyk Open Source test of every manifest, only after pip-audit passes, so a failing audit spends no Snyk test. Without the secret SNYK_TOKEN it only warns.",
         [
             task(
                 "Check out, set up Python",
@@ -789,7 +795,7 @@ files = {
         ],
     },
     "security-scan.yml": {
-        "role": "Security scan of the dependencies and the history: template drift, pip-audit, Snyk Open Source, gitleaks and the Dependabot coverage check. Generated from the shared template; separate from CI and the deploys, nothing waits for it.",
+        "role": "Security scan of the dependencies and the history: template drift, pip-audit, Snyk Open Source (opt-in through SKIP_SNYK, after pip-audit), gitleaks and the Dependabot coverage check. Generated from the shared template; separate from CI and the deploys, nothing waits for it.",
         "triggers": [
             "pull request to develop or main",
             "push to develop or main",

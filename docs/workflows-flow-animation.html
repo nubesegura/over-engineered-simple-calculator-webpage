@@ -71,7 +71,7 @@ const DATA = {
  "title": "Web page: GitHub Actions pipelines",
  "subtitle": "Ten workflows: CI, Certificate DEV and PROD with the reusable certificate run, Deploy DEV and PROD with the reusable deployment, Destroy DEV, the custom rules scan and the security scan",
  "asOf": "2026-12-12",
- "source": ".github/workflows/*.yml, .github/actions/front-checks and setup-iac, and scripts/ (working tree of spec 010); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit c39cd671908760a22695152bf11cb70718078bfc",
+ "source": ".github/workflows/*.yml, .github/actions/front-checks and setup-iac, and scripts/ (working tree of spec 010); the scan tool of nubesegura-checkov-custom-rules at v1.2.1; the security-scan template of the same repository at commit fadc158a8d7f50960af79728287fe3b2be4857a6",
  "files": {
   "ci.yml": {
    "role": "Quality gates: Flutter page, auth BFF, IaC format and standards (no Route 53, no identifiers, actionlint), Terraform validated offline, the CloudFormation templates and the deploy scripts. It never touches AWS.",
@@ -144,7 +144,7 @@ const DATA = {
    "calls": []
   },
   "security-scan.yml": {
-   "role": "Security scan of the dependencies and the history: template drift, pip-audit, Snyk Open Source, gitleaks and the Dependabot coverage check. Generated from the shared template; separate from CI and the deploys, nothing waits for it.",
+   "role": "Security scan of the dependencies and the history: template drift, pip-audit, Snyk Open Source (opt-in through SKIP_SNYK, after pip-audit), gitleaks and the Dependabot coverage check. Generated from the shared template; separate from CI and the deploys, nothing waits for it.",
    "triggers": [
     "pull request to develop or main",
     "push to develop or main",
@@ -1302,6 +1302,17 @@ const DATA = {
      "lines": [
       93
      ]
+    },
+    {
+     "t": "Report that Snyk is skipped",
+     "do": "A notice in the log and the job summary: Snyk is skipped until the repository variable SKIP_SNYK is set to 'false'.",
+     "steps": [
+      "Report that Snyk is skipped"
+     ],
+     "if": "SKIP_SNYK is not 'false'",
+     "lines": [
+      96
+     ]
     }
    ]
   },
@@ -1309,8 +1320,8 @@ const DATA = {
    "file": "security-scan.yml",
    "job": "snyk",
    "name": "Snyk Open Source",
-   "meta": "ubuntu-latest, 45 min, Python 3.14; public repository: runs on every event",
-   "summary": "Snyk Open Source test of every manifest. Without the secret SNYK_TOKEN it only warns.",
+   "meta": "ubuntu-latest, 45 min, Python 3.14; needs pip-audit; opt-in: runs only when the repository variable SKIP_SNYK is 'false' (unset means skipped)",
+   "summary": "Snyk Open Source test of every manifest, only after pip-audit passes, so a failing audit spends no Snyk test. Without the secret SNYK_TOKEN it only warns.",
    "tasks": [
     {
      "t": "Check out, set up Python",
@@ -1320,8 +1331,8 @@ const DATA = {
       "Set up Python"
      ],
      "lines": [
-      102,
-      107
+      112,
+      117
      ]
     },
     {
@@ -1331,7 +1342,7 @@ const DATA = {
       "Install the scan tools"
      ],
      "lines": [
-      111
+      121
      ]
     },
     {
@@ -1341,7 +1352,7 @@ const DATA = {
       "Test every dependency manifest"
      ],
      "lines": [
-      113
+      123
      ]
     }
    ]
@@ -1361,8 +1372,8 @@ const DATA = {
       "Set up Python"
      ],
      "lines": [
-      126,
-      131
+      136,
+      141
      ]
     },
     {
@@ -1372,7 +1383,7 @@ const DATA = {
       "Install the scan tools"
      ],
      "lines": [
-      135
+      145
      ]
     },
     {
@@ -1382,7 +1393,7 @@ const DATA = {
       "Scan the commits of this event"
      ],
      "lines": [
-      137
+      147
      ]
     }
    ]
@@ -1402,8 +1413,8 @@ const DATA = {
       "Set up Python"
      ],
      "lines": [
-      151,
-      155
+      161,
+      165
      ]
     },
     {
@@ -1413,7 +1424,7 @@ const DATA = {
       "Install the scan tools"
      ],
      "lines": [
-      159
+      169
      ]
     },
     {
@@ -1423,7 +1434,7 @@ const DATA = {
       "Check the Dependabot configuration"
      ],
      "lines": [
-      161
+      171
      ]
     }
    ]
@@ -4947,7 +4958,61 @@ const DATA = {
    "id": "ss-pr",
    "group": "Security scan",
    "title": "Pull request, all green",
-   "desc": "A pull request to develop or main. The five jobs run in parallel. Without SNYK_TOKEN the Snyk job writes the warning \"SNYK_TOKEN is not set\" and passes; gitleaks scans only the commits of the pull request.",
+   "desc": "A pull request to develop or main. Four jobs run in parallel; gitleaks scans only the commits of the pull request. SKIP_SNYK is not 'false', so pip-audit writes a notice and the Snyk job is skipped.",
+   "result": "Four green checks and Snyk skipped. Nothing is deployed.",
+   "trigger": {
+    "type": "pr",
+    "title": "Pull request",
+    "ref": "to develop or main",
+    "inputs": [
+     "CHECKOV_RULES_READ_TOKEN set",
+     "SKIP_SNYK unset or not 'false'"
+    ],
+    "entry": "security-scan.yml"
+   },
+   "stages": [
+    {
+     "id": "drift",
+     "stage": "ss_drift",
+     "lane": 0,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "pip",
+     "stage": "ss_pip",
+     "lane": 1,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "snyk",
+     "stage": "ss_snyk",
+     "lane": 2,
+     "via": "security-scan.yml",
+     "after": [
+      "pip"
+     ],
+     "outcome": "skipped",
+     "note": "Skipped: SKIP_SNYK is not 'false'."
+    },
+    {
+     "id": "leaks",
+     "stage": "ss_gitleaks",
+     "lane": 3,
+     "via": "security-scan.yml"
+    },
+    {
+     "id": "dep",
+     "stage": "ss_dep",
+     "lane": 4,
+     "via": "security-scan.yml"
+    }
+   ]
+  },
+  {
+   "id": "ss-snyk",
+   "group": "Security scan",
+   "title": "Snyk opted in",
+   "desc": "The repository variable SKIP_SNYK is 'false'. Snyk Open Source starts only after pip-audit passes. Without SNYK_TOKEN the Snyk job writes the warning \"SNYK_TOKEN is not set\" and passes.",
    "result": "Five green checks. Nothing is deployed.",
    "trigger": {
     "type": "pr",
@@ -4955,6 +5020,7 @@ const DATA = {
     "ref": "to develop or main",
     "inputs": [
      "CHECKOV_RULES_READ_TOKEN set",
+     "SKIP_SNYK = 'false'",
      "SNYK_TOKEN not set (warning only)"
     ],
     "entry": "security-scan.yml"
@@ -4976,7 +5042,10 @@ const DATA = {
      "id": "snyk",
      "stage": "ss_snyk",
      "lane": 2,
-     "via": "security-scan.yml"
+     "via": "security-scan.yml",
+     "after": [
+      "pip"
+     ]
     },
     {
      "id": "leaks",
@@ -5024,7 +5093,12 @@ const DATA = {
      "id": "snyk",
      "stage": "ss_snyk",
      "lane": 2,
-     "via": "security-scan.yml"
+     "via": "security-scan.yml",
+     "after": [
+      "pip"
+     ],
+     "outcome": "skipped",
+     "note": "Skipped: SKIP_SNYK is not 'false'."
     },
     {
      "id": "leaks",
@@ -5048,7 +5122,7 @@ const DATA = {
    "group": "Security scan",
    "title": "Vulnerable Python dependency",
    "desc": "pip-audit finds a known vulnerability in a package of a manifest (src/auth_bff, scripts or scripts/e2e) and the ignore list has no valid entry for it.",
-   "result": "Red until the package is updated or a reviewed, expiring ignore entry is added; the other jobs still finish. Deduced, not observed.",
+   "result": "Red until the package is updated or a reviewed, expiring ignore entry is added; the other jobs still finish and Snyk does not start. Deduced, not observed.",
    "trigger": {
     "type": "pr",
     "title": "Pull request",
@@ -5078,7 +5152,12 @@ const DATA = {
      "id": "snyk",
      "stage": "ss_snyk",
      "lane": 2,
-     "via": "security-scan.yml"
+     "via": "security-scan.yml",
+     "after": [
+      "pip"
+     ],
+     "outcome": "skipped",
+     "note": "Skipped: SKIP_SNYK is not 'false'."
     },
     {
      "id": "leaks",
@@ -5129,7 +5208,12 @@ const DATA = {
      "id": "snyk",
      "stage": "ss_snyk",
      "lane": 2,
-     "via": "security-scan.yml"
+     "via": "security-scan.yml",
+     "after": [
+      "pip"
+     ],
+     "outcome": "skipped",
+     "note": "Skipped: SKIP_SNYK is not 'false'."
     },
     {
      "id": "leaks",
@@ -5150,7 +5234,7 @@ const DATA = {
    "group": "Security scan",
    "title": "Pull request from Dependabot",
    "desc": "Dependabot pull requests have no access to the Actions secrets, so the rules token is empty.",
-   "result": "The drift job warns in its summary and skips its checks (they run again after the merge); the other four jobs run as usual.",
+   "result": "The drift job warns in its summary and skips its checks (they run again after the merge); the other jobs run as usual.",
    "trigger": {
     "type": "pr",
     "title": "Pull request",
@@ -5177,7 +5261,12 @@ const DATA = {
      "id": "snyk",
      "stage": "ss_snyk",
      "lane": 2,
-     "via": "security-scan.yml"
+     "via": "security-scan.yml",
+     "after": [
+      "pip"
+     ],
+     "outcome": "skipped",
+     "note": "Skipped: SKIP_SNYK is not 'false'."
     },
     {
      "id": "leaks",
