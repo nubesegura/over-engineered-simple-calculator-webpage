@@ -1,0 +1,104 @@
+{
+  "description": "First create: everything is Add",
+  "root": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "AuthStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "ChangeSetId": "nested-AuthStack"
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "AuthBffStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "ChangeSetId": "nested-AuthBffStack"
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Add",
+        "LogicalResourceId": "FrontendStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "ChangeSetId": "nested-FrontendStack"
+      }
+    }
+  ],
+  "nested": {
+    "nested-AuthStack": [
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Add",
+          "LogicalResourceId": "UserPoolNonProd",
+          "ResourceType": "AWS::Cognito::UserPool"
+        }
+      },
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Add",
+          "LogicalResourceId": "AppClient",
+          "ResourceType": "AWS::Cognito::UserPoolClient"
+        }
+      },
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Add",
+          "LogicalResourceId": "AppClientSecret",
+          "ResourceType": "AWS::SecretsManager::Secret"
+        }
+      }
+    ],
+    "nested-AuthBffStack": [
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Add",
+          "LogicalResourceId": "Function",
+          "ResourceType": "AWS::Lambda::Function"
+        }
+      },
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Add",
+          "LogicalResourceId": "FunctionRole",
+          "ResourceType": "AWS::IAM::Role"
+        }
+      },
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Add",
+          "LogicalResourceId": "FunctionUrl",
+          "ResourceType": "AWS::Lambda::Url"
+        }
+      }
+    ],
+    "nested-FrontendStack": [
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Add",
+          "LogicalResourceId": "Distribution",
+          "ResourceType": "AWS::CloudFront::Distribution"
+        }
+      },
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Add",
+          "LogicalResourceId": "WebBucket",
+          "ResourceType": "AWS::S3::Bucket"
+        }
+      }
+    ]
+  }
+}

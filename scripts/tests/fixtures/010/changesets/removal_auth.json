@@ -1,0 +1,27 @@
+{
+  "description": "Removal inside AuthStack",
+  "root": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AuthStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "Replacement": "False",
+        "ChangeSetId": "nested-AuthStack"
+      }
+    }
+  ],
+  "nested": {
+    "nested-AuthStack": [
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Remove",
+          "LogicalResourceId": "AppClient",
+          "ResourceType": "AWS::Cognito::UserPoolClient"
+        }
+      }
+    ]
+  }
+}

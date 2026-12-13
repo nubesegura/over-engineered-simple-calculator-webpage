@@ -1,0 +1,27 @@
+{
+  "description": "Removal inside FrontendStack",
+  "root": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "FrontendStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "Replacement": "False",
+        "ChangeSetId": "nested-FrontendStack"
+      }
+    }
+  ],
+  "nested": {
+    "nested-FrontendStack": [
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Remove",
+          "LogicalResourceId": "Distribution",
+          "ResourceType": "AWS::CloudFront::Distribution"
+        }
+      }
+    ]
+  }
+}

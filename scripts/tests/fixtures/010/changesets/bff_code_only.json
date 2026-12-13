@@ -1,0 +1,49 @@
+{
+  "description": "BFF code-only change: the function is modified without replacement",
+  "root": [
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "AuthBffStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "Replacement": "False",
+        "ChangeSetId": "nested-AuthBffStack"
+      }
+    },
+    {
+      "Type": "Resource",
+      "ResourceChange": {
+        "Action": "Modify",
+        "LogicalResourceId": "FrontendStack",
+        "ResourceType": "AWS::CloudFormation::Stack",
+        "Replacement": "False",
+        "ChangeSetId": "nested-FrontendStack"
+      }
+    }
+  ],
+  "nested": {
+    "nested-AuthBffStack": [
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Modify",
+          "LogicalResourceId": "Function",
+          "ResourceType": "AWS::Lambda::Function",
+          "Replacement": "False"
+        }
+      }
+    ],
+    "nested-FrontendStack": [
+      {
+        "Type": "Resource",
+        "ResourceChange": {
+          "Action": "Modify",
+          "LogicalResourceId": "Distribution",
+          "ResourceType": "AWS::CloudFront::Distribution",
+          "Replacement": "False"
+        }
+      }
+    ]
+  }
+}

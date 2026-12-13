@@ -1,0 +1,139 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Certificate stack, us-east-1 only (twin of the us-east-1 part of the Terraform unit edge/frontend,
+  files modules/frontend/domain.tf and monitoring.tf): the CloudFront ACM certificate validated by DNS
+  (this template has no DNS resource: the validation record is read from the certificate by the Certificate
+  workflow, published as a DNS contract record and applied by the DNS repository), the web alert SNS topic with its
+  policy and email subscription, and the two certificate expiry alarms (30 and 7 days, ACM-03). CloudFront
+  accepts only us-east-1 certificates and ACM publishes DaysToExpiry only there. Sent as TemplateBody
+  (never packaged: no artifact, no bucket in us-east-1).
+
+Parameters:
+  EnvType:
+    Type: String
+    AllowedValues: [dev, prod]
+    Description: Environment tier; last segment of every resource name
+  Context:
+    Type: String
+    Default: oecalc
+    AllowedPattern: "^[a-z0-9]+$"
+    Description: Functional context of the project (naming convention segment)
+  DomainName:
+    Type: String
+    AllowedPattern: "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+    Description: Public domain name of the web page (CloudFront alias)
+  AlertEmail:
+    Type: String
+    NoEcho: true
+    AllowedPattern: "^[^@ ]+@[^@ ]+$"
+    Description: Email subscribed to the certificate expiry alerts (GitHub secret SUPPORT_EMAIL)
+
+Rules:
+  CertificateRegion:
+    Assertions:
+      - Assert: !Equals [!Ref "AWS::Region", us-east-1]
+        AssertDescription: This stack must be deployed in us-east-1 (CloudFront certificates and the ACM metric)
+
+Resources:
+  # DNS validation without DomainValidationOptions: the stack waits in CREATE_IN_PROGRESS until the
+  # validation CNAME is in public DNS (applied by the DNS repository from the contract) and ACM issues the
+  # certificate. Automatic renewal (ACM-01). DomainName, KeyAlgorithm and ValidationMethod are create-only.
+  Certificate:
+    Type: AWS::CertificateManager::Certificate
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DomainName: !Ref DomainName
+      ValidationMethod: DNS
+      KeyAlgorithm: RSA_2048
+      Tags:
+        - Key: Name
+          Value: !Sub "acm-useast1-${Context}-web-${EnvType}"
+
+  AlertsTopic:
+    Type: AWS::SNS::Topic
+    Metadata:
+      checkov:
+        skip:
+          - id: CKV_AWS_26
+            comment: Accepted gap G8 (no customer managed key for SNS, owner decision 2026-10-04), same as Terraform
+    Properties:
+      TopicName: !Sub "sns-useast1-${Context}-web-alerts-${EnvType}"
+
+  AlertsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref AlertsTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudWatchAlarms
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlertsTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref "AWS::AccountId"
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: sns:Publish
+            Resource: !Ref AlertsTopic
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # Endpoint is create-only: a new SUPPORT_EMAIL replaces the subscription (refused by the change-set guard).
+  AlertsEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref AlertsTopic
+      Protocol: email
+      Endpoint: !Ref AlertEmail
+
+  # Two alarms, as ACM-03 asks (Terraform for_each over certificate_expiry_alert_days = 30, 7).
+  CertificateExpiry30dAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "alrm-useast1-${Context}-web-cert-expiry-30d-${EnvType}"
+      AlarmDescription: !Sub "Certificate of ${DomainName} expires in less than 30 days. DNS-validated certificates renew by themselves: check the validation CNAME if this does not clear."
+      Namespace: AWS/CertificateManager
+      MetricName: DaysToExpiry
+      Dimensions:
+        - Name: CertificateArn
+          Value: !Ref Certificate
+      Statistic: Minimum
+      Period: 86400
+      EvaluationPeriods: 1
+      ComparisonOperator: LessThanOrEqualToThreshold
+      Threshold: 30
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+  CertificateExpiry7dAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "alrm-useast1-${Context}-web-cert-expiry-7d-${EnvType}"
+      AlarmDescription: !Sub "Certificate of ${DomainName} expires in less than 7 days. DNS-validated certificates renew by themselves: check the validation CNAME if this does not clear."
+      Namespace: AWS/CertificateManager
+      MetricName: DaysToExpiry
+      Dimensions:
+        - Name: CertificateArn
+          Value: !Ref Certificate
+      Statistic: Minimum
+      Period: 86400
+      EvaluationPeriods: 1
+      ComparisonOperator: LessThanOrEqualToThreshold
+      Threshold: 7
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertsTopic]
+      OKActions: [!Ref AlertsTopic]
+
+Outputs:
+  CertificateArn:
+    Description: ARN of the CloudFront certificate (us-east-1); read by the deploy workflow (fail-fast check) and passed to the root stack
+    Value: !Ref Certificate

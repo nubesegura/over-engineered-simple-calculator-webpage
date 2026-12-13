@@ -1,0 +1,21 @@
+# Configuration of the repository scripts (not a package: [project] only states the Python version).
+# Ruff: ruff.toml.
+
+[project]
+name = "webpage-scripts"
+version = "0.0.0"
+requires-python = ">=3.14"
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+ignore_missing_imports = true
+mypy_path = ".:e2e"
+
+[tool.pytest.ini_options]
+pythonpath = [".", "e2e"]
+testpaths = ["tests"]
+addopts = "--cov=scripts --cov-config=scripts/pyproject.toml --cov-report=term-missing:skip-covered --cov-fail-under=85"
+
+[tool.coverage.run]
+omit = ["*/tests/*", "*/e2e/recorder.py"]  # recorder drives ffmpeg and the desktop: run by hand

@@ -1,0 +1,26 @@
+{
+  "Statement": [
+    {
+      "Sid": "AllowEveryUpdate",
+      "Effect": "Allow",
+      "Action": "Update:*",
+      "Principal": "*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ProtectStatefulResources",
+      "Effect": "Deny",
+      "Action": [
+        "Update:Replace",
+        "Update:Delete"
+      ],
+      "Principal": "*",
+      "Resource": [
+        "LogicalResourceId/UserPoolProd",
+        "LogicalResourceId/AppClient",
+        "LogicalResourceId/PublicAppClient",
+        "LogicalResourceId/AppClientSecret"
+      ]
+    }
+  ]
+}

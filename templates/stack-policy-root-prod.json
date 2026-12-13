@@ -1,0 +1,25 @@
+{
+  "Statement": [
+    {
+      "Sid": "AllowEveryUpdate",
+      "Effect": "Allow",
+      "Action": "Update:*",
+      "Principal": "*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ProtectNestedStacks",
+      "Effect": "Deny",
+      "Action": [
+        "Update:Replace",
+        "Update:Delete"
+      ],
+      "Principal": "*",
+      "Resource": [
+        "LogicalResourceId/AuthStack",
+        "LogicalResourceId/AuthBffStack",
+        "LogicalResourceId/FrontendStack"
+      ]
+    }
+  ]
+}
