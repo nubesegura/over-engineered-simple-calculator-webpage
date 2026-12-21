@@ -10,13 +10,13 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = [
-    "boto3==1.44.21",
-    "botocore==1.44.21",
+    "boto3==1.45.3",
+    "botocore==1.45.3",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
-    "ruff==0.17.6",
-    "mypy==2.4.1",
-    "import-linter==2.17",
+    "ruff==0.17.8",
+    "mypy==2.5.0",
+    "import-linter==2.18",
 ]
 
 [build-system]
