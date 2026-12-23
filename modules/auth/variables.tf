@@ -28,18 +28,22 @@ variable "user_pool_deletion_protection" {
   }
 }
 
-variable "secret_recovery_window_days" {
-  type        = number
-  description = "Recovery window of the app client secret on deletion: 0 in dev (immediate, so a recreate with the same name works), 30 in prod (SCRT-03)"
+variable "app_client_id" {
+  type        = string
+  description = "ID of the confidential app client, created and kept outside Terraform (not a secret)"
 
   validation {
-    condition     = var.secret_recovery_window_days == 0 || (var.secret_recovery_window_days >= 7 && var.secret_recovery_window_days <= 30)
-    error_message = "secret_recovery_window_days must be 0 or between 7 and 30."
+    condition     = can(regex("^[A-Za-z0-9]{1,128}$", var.app_client_id))
+    error_message = "app_client_id must be a Cognito app client id."
   }
+}
 
-  # Cross-variable reference needs Terraform >= 1.9 (versions.tf requires ~> 1.9).
+variable "app_client_secret_arn" {
+  type        = string
+  description = "ARN of the Secrets Manager secret of the confidential app client, created outside Terraform (the ARN, never the value)"
+
   validation {
-    condition     = var.env_type != "prod" || var.secret_recovery_window_days >= 7
-    error_message = "secret_recovery_window_days must be at least 7 in prod (SCRT-03)."
+    condition     = can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:sm-[a-z0-9]+-${var.context}-auth-app-client-${var.env_type}-[A-Za-z0-9]{6}$", var.app_client_secret_arn))
+    error_message = "app_client_secret_arn must be the ARN of the secret sm-<region>-<context>-auth-app-client-<env> of this environment."
   }
 }

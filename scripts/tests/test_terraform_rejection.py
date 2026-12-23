@@ -194,6 +194,18 @@ def test_the_root_keeps_the_guard() -> None:
     assert re.search(r'arguments\s*=\s*\["-backend=false"\]', text)
 
 
+def test_every_unit_includes_the_root() -> None:
+    units = sorted((ROOT_HCL.parent).glob("*/edge/*/terragrunt.hcl"))
+    assert len(units) == 8
+    for unit in units:
+        text = unit.read_text(encoding="utf-8")
+        assert re.search(
+            r'^include "root" \{\s*path\s*=\s*find_in_parent_folders\("root\.hcl"\)\s*\}',
+            text,
+            re.MULTILINE,
+        ), unit
+
+
 @pytest.fixture(scope="module")
 def tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Copy of the Terraform tree as its own git repository (the units use get_repo_root)."""

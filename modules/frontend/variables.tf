@@ -85,4 +85,9 @@ variable "web_acl_arn" {
     condition     = var.web_acl_arn == "" || can(regex("^arn:aws:wafv2:us-east-1:[0-9]{12}:global/webacl/[A-Za-z0-9_-]+/[A-Za-z0-9-]+$", var.web_acl_arn))
     error_message = "web_acl_arn must be empty or the ARN of a WAFv2 web ACL of the CloudFront (global) scope in us-east-1 (arn:aws:wafv2:us-east-1:<12 digits>:global/webacl/<name>/<id>). Check the GitHub variable WAF_WEB_ACL_ARN: regional ARNs and malformed values are rejected."
   }
+
+  validation {
+    condition     = var.env_type != "prod" || var.web_acl_arn != ""
+    error_message = "prod requires the shared WAFv2 web ACL: web_acl_arn is empty. Set the GitHub variable WAF_WEB_ACL_ARN for the prod environment."
+  }
 }

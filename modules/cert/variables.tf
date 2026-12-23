@@ -38,9 +38,3 @@ variable "alert_email" {
     error_message = "alert_email must be an email address."
   }
 }
-
-variable "certificate_expiry_alert_days" {
-  type        = list(number)
-  default     = [30, 7]
-  description = "Days before expiry at which an alarm fires (ACM-03)"
-}

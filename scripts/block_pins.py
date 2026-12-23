@@ -1,7 +1,7 @@
 """Check that every Terraform source is a shared block at a recorded release, or a local component.
 
 A block is pinned with ?ref=vX.Y.Z and the commit of that tag must equal the one in block-pins.txt,
-so a moved tag fails. Every recorded tag is checked, also while no component uses a block yet. The
+so a moved tag fails. Every recorded tag is checked, and at least one source must use a block. The
 check is strict on purpose: every `source =` found anywhere, comments included, must be a whole line
 with a quoted literal.
 """
@@ -85,6 +85,8 @@ def main(root: Path, remote: str) -> int:
         found, wrong = scan(root / folder)
         refs |= found
         problems += wrong
+    if not refs:
+        problems.append("no component uses a shared block")
     lines = (root / "block-pins.txt").read_text(encoding="utf-8").splitlines()
     pins = [line.split() for line in lines if line.strip() and not line.startswith("#")]
     recorded_tags = {row[0] for row in pins}

@@ -1,10 +1,10 @@
 output "bucket_name" {
-  value       = aws_s3_bucket.web.id
+  value       = module.bucket.bucket_name
   description = "Bucket where the compiled Flutter web app is uploaded"
 }
 
 output "distribution_id" {
-  value       = aws_cloudfront_distribution.web.id
+  value       = module.distribution.distribution_id
   description = "CloudFront distribution ID (cache invalidation after each deploy)"
 }
 
@@ -14,6 +14,6 @@ output "website_url" {
 }
 
 output "distribution_domain_name" {
-  value       = aws_cloudfront_distribution.web.domain_name
+  value       = module.distribution.distribution_domain_name
   description = "CloudFront domain name of the distribution; the alias records published as DNS contract records point to it"
 }

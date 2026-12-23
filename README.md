@@ -2,7 +2,7 @@
 
 Single web frontend (Flutter Web) shared by every backend version of the over-engineered simple calculator: `aws-sls-version`, `aws-ecs-version` and the upcoming `eks` version. It is served from a private S3 bucket through CloudFront, in dev and in prod, with **the same build in both environments**. The user logs in with Amazon Cognito; a small Lambda function (the BFF, "backend for frontend") deployed by this repository behind the same CloudFront distribution handles login, refresh and logout.
 
-More documentation: [`docs/architecture.md`](docs/architecture.md), [`docs/technical.md`](docs/technical.md), [`docs/functional.md`](docs/functional.md) and the decisions in [`docs/adr/`](docs/adr/).
+More documentation: [`docs/architecture.md`](docs/architecture.md), [`docs/technical.md`](docs/technical.md), [`docs/functional.md`](docs/functional.md), the decisions in [`docs/adr/`](docs/adr/) and the Terraform to CloudFormation [resource mapping](docs/iac-resource-mapping.md).
 
 ## How one frontend serves every backend
 
@@ -51,7 +51,7 @@ Everything related to API routes lives in [`src/calculator_app/lib/constants.dar
 src/calculator_app/        Flutter app (lib/constants.dart, lib/api_address.dart, lib/main.dart, lib/auth/, tests)
 src/auth_bff/              BFF Lambda (Python): handler.py, src/auth_bff/, tests
 modules/frontend/          Terraform module: S3, CloudFront (OAC, /auth/* behavior), ACM
-modules/auth/              Terraform module: Cognito user pool, confidential and public app clients, client secret
+modules/auth/              Terraform module: Cognito user pool, public app client (CloudFormation also creates the confidential client and its secret)
 modules/auth-bff/          Terraform module: BFF Lambda, function URL, role, logs, SNS topic, alarms
 environments/
   root.hcl                 Provider, S3 remote state, naming and mandatory tags
@@ -116,8 +116,8 @@ The pool exposes three identifiers, printed in the job summary of each deploymen
 
 #### The client secret
 
-- Cognito generates the secret when the app client is created; both IaC tools store it in the Secrets Manager secret `sm-useast2-oecalc-auth-app-client-<env>` (spec 006; it replaced an SSM `SecureString` parameter, see [ADR 0008](docs/adr/0008-dual-iac-terraform-and-cloudformation.md)). The BFF receives only the secret **name** (`CLIENT_SECRET_ID`), its role may call `secretsmanager:GetSecretValue` on that one secret, and it reads the value once at cold start and keeps it in memory.
-- **With Terraform the secret is also in the Terraform state** (a known limitation of the providers). Keep the state bucket encrypted with restricted access. With CloudFormation there is no state file.
+- Cognito generates the secret when the app client is created; CloudFormation stores it in the Secrets Manager secret `sm-useast2-oecalc-auth-app-client-<env>` (spec 006; it replaced an SSM `SecureString` parameter, see [ADR 0008](docs/adr/0008-dual-iac-terraform-and-cloudformation.md)). The BFF receives only the secret **name** (`CLIENT_SECRET_ID`), its role may call `secretsmanager:GetSecretValue` on that one secret, and it reads the value once at cold start and keeps it in memory.
+- **The Terraform code does not manage the confidential client or its secret**: it receives the client id and the secret ARN as inputs, so no client secret reaches its state.
 - **Enabling the secret replaces the app client, so the client ID changes.** Every backend must receive the new `COGNITO_APP_CLIENT_ID` (see the hand-off below). Tokens issued by the old client stop being valid for the backends.
 - **Rotation is manual:** the client secret is not rotated in place. Rotating means creating a new app client (a new ID and a new secret) and handing the new ID to the backends.
 - If the secret is missing or unreadable, the function fails at cold start with a clear message.
@@ -337,7 +337,7 @@ The design and its known gaps were reviewed before implementation. Summary of th
 | G7 | No CloudFront geographic restriction or standard logging. |
 | G8 | The SNS topic of the BFF alarms is not encrypted with a customer managed key. Decision: no KMS for SNS unless the owner asks for it (about USD 1 per month per environment). |
 | G9 | Closed: the BFF execution role carries the account baseline permissions boundary (`PermissionsBoundaryName` in the parameter files). |
-| G10 | The app client secret is in the Terraform state (encrypted S3 bucket; only for a Terraform-owned environment, none today) and in Secrets Manager; CloudFormation-owned environments (dev and prod) have no state file. A lost or leaked secret needs a new app client, whose ID the backends must receive again. No further fix needed at this scale. |
+| G10 | The app client secret is kept in Secrets Manager. Neither IaC tool writes it to a state file: CloudFormation has none, and the Terraform code does not manage that client. A lost or leaked secret needs a new app client, whose ID the backends must receive again. No further fix needed at this scale. |
 | G11 | The public app client (spec 007) is for command-line tools and end-to-end tests only; the BFF never uses it. Design considerations are recorded in [ADR 0009](docs/adr/0009-one-app-client-per-client-type.md). |
 
 Per client: the confidential client closes direct password guessing only if Cognito refuses `InitiateAuth` without the secret hash, so that passwords can only be tried through the BFF with it (checked in dev after the first deployment, task 6.6; **not yet verified**). The public client does not have that protection, see G11.

@@ -5,80 +5,54 @@
 # metric only there. CloudWatch alarms can only watch metrics of their own region, so the
 # alarms and the SNS topic they notify are created in us-east-1 too (aws.us_east_1).
 # ---------------------------------------------------------
-resource "aws_sns_topic" "alerts" {
-  provider = aws.us_east_1
-
-  name = "sns-${local.name_mid}-web-alerts-${var.env_type}"
-}
-
-data "aws_iam_policy_document" "alerts" {
-  statement {
-    sid       = "AllowCloudWatchAlarms"
-    effect    = "Allow"
-    actions   = ["sns:Publish"]
-    resources = [aws_sns_topic.alerts.arn]
-
-    principals {
-      type        = "Service"
-      identifiers = ["cloudwatch.amazonaws.com"]
-    }
-
-    condition {
-      test     = "StringEquals"
-      variable = "aws:SourceAccount"
-      values   = [data.aws_caller_identity.current.account_id]
-    }
-  }
-
-  statement {
-    sid       = "DenyInsecureTransport"
-    effect    = "Deny"
-    actions   = ["sns:Publish"]
-    resources = [aws_sns_topic.alerts.arn]
-
-    principals {
-      type        = "*"
-      identifiers = ["*"]
-    }
-
-    condition {
-      test     = "Bool"
-      variable = "aws:SecureTransport"
-      values   = ["false"]
+locals {
+  expiry_alarms = {
+    for days in [30, 7] : tostring(days) => {
+      descriptor          = "web-cert-expiry-${days}d"
+      description         = "Certificate of ${var.domain_name} expires in less than ${days} days. DNS-validated certificates renew by themselves: check the validation CNAME if this does not clear."
+      comparison_operator = "LessThanOrEqualToThreshold"
+      threshold           = days
+      evaluation_periods  = 1
+      treat_missing_data  = "notBreaching"
+      metric = {
+        namespace   = "AWS/CertificateManager"
+        metric_name = "DaysToExpiry"
+        statistic   = "Minimum"
+        period      = 86400
+        dimensions  = { CertificateArn = module.certificate.pending_certificate_arn }
+      }
     }
   }
 }
 
-resource "aws_sns_topic_policy" "alerts" {
-  provider = aws.us_east_1
+# Accepted gap G8: no customer managed key for the topic, as in the template.
+module "alerts" {
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/sns-topic?ref=v0.8.0"
 
-  arn    = aws_sns_topic.alerts.arn
-  policy = data.aws_iam_policy_document.alerts.json
+  providers = {
+    aws = aws.us_east_1
+  }
+
+  context                 = var.context
+  region_code             = local.region_code
+  env_type                = var.env_type
+  descriptor              = "web-alerts"
+  disable_kms_encryption  = true
+  allow_cloudwatch_alarms = true
+  email_endpoint          = var.alert_email
 }
 
-resource "aws_sns_topic_subscription" "alerts_email" {
-  provider = aws.us_east_1
+module "certificate_expiry_alarms" {
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/cloudwatch-alarm?ref=v0.5.0"
 
-  topic_arn = aws_sns_topic.alerts.arn
-  protocol  = "email"
-  endpoint  = var.alert_email
-}
+  providers = {
+    aws = aws.us_east_1
+  }
 
-resource "aws_cloudwatch_metric_alarm" "certificate_expiry" {
-  provider = aws.us_east_1
-  for_each = toset([for days in var.certificate_expiry_alert_days : tostring(days)])
-
-  alarm_name          = "alrm-${local.name_mid}-web-cert-expiry-${each.value}d-${var.env_type}"
-  alarm_description   = "Certificate of ${var.domain_name} expires in less than ${each.value} days. DNS-validated certificates renew by themselves: check the validation CNAME if this does not clear."
-  namespace           = "AWS/CertificateManager"
-  metric_name         = "DaysToExpiry"
-  dimensions          = { CertificateArn = aws_acm_certificate.web.arn }
-  statistic           = "Minimum"
-  period              = 86400
-  evaluation_periods  = 1
-  comparison_operator = "LessThanOrEqualToThreshold"
-  threshold           = tonumber(each.value)
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.alerts.arn]
-  ok_actions          = [aws_sns_topic.alerts.arn]
+  context           = var.context
+  region_code       = local.region_code
+  env_type          = var.env_type
+  alarms            = local.expiry_alarms
+  alarm_action_arns = [module.alerts.topic_arn]
+  ok_action_arns    = [module.alerts.topic_arn]
 }
