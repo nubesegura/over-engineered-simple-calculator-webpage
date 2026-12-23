@@ -10,7 +10,8 @@ terraform {
 }
 
 dependency "auth" {
-  config_path = "${get_terragrunt_dir()}/../auth"
+  config_path  = "${get_terragrunt_dir()}/../auth"
+  skip_outputs = true # offline only, see the guard in root.hcl
 
   mock_outputs = {
     app_client_id          = "mockappclientid"

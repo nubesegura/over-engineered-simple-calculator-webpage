@@ -326,13 +326,23 @@ const DATA = {
      ]
     },
     {
+     "t": "Check the block pins",
+     "do": "scripts/block_pins.py: every module source is local or a central block at a tag, and every tag in block-pins.txt still points to the recorded commit.",
+     "steps": [
+      "Check the block pins"
+     ],
+     "lines": [
+      119
+     ]
+    },
+    {
      "t": "Check Terragrunt format",
      "do": "terragrunt hcl fmt --check in environments/.",
      "steps": [
       "Terragrunt HCL Format"
      ],
      "lines": [
-      118
+      122
      ]
     },
     {
@@ -342,7 +352,7 @@ const DATA = {
       "Validate mandatory tags in root.hcl"
      ],
      "lines": [
-      122
+      126
      ]
     },
     {
@@ -352,7 +362,7 @@ const DATA = {
       "Validate S3 remote state"
      ],
      "lines": [
-      138
+      142
      ]
     },
     {
@@ -362,7 +372,7 @@ const DATA = {
       "No Route 53"
      ],
      "lines": [
-      148
+      152
      ]
     },
     {
@@ -372,7 +382,7 @@ const DATA = {
       "No identifiers"
      ],
      "lines": [
-      153
+      157
      ]
     },
     {
@@ -382,7 +392,7 @@ const DATA = {
       "actionlint (with shellcheck)"
      ],
      "lines": [
-      158
+      162
      ]
     }
    ]
@@ -390,9 +400,9 @@ const DATA = {
   "ci_tfv": {
    "file": "ci.yml",
    "job": "terraform-validate",
-   "name": "Terraform validate",
+   "name": "Terraform validate and test",
    "meta": "ubuntu-latest, no credentials",
-   "summary": "terraform validate of the four modules, without a backend and without calling AWS. Terraform is validated offline only: no workflow plans or applies it.",
+   "summary": "Validates every unit of dev and prod and tests the components that have tests, without a backend and without calling AWS. Terraform is checked offline only: no workflow plans or applies it.",
    "tasks": [
     {
      "t": "Check out, install tools",
@@ -402,38 +412,28 @@ const DATA = {
       "Setup IaC Tooling"
      ],
      "lines": [
-      168,
-      171
+      172,
+      175
      ]
     },
     {
-     "t": "Validate auth and auth-bff",
-     "do": "init -backend=false and validate for modules/auth and modules/auth-bff.",
+     "t": "Validate every unit",
+     "do": "terragrunt validate in each unit of dev and prod, with mocked dependencies and a placeholder bucket name.",
      "steps": [
-      "Validate Modules"
+      "Validate every unit"
      ],
      "lines": [
-      177
+      183
      ]
     },
     {
-     "t": "Validate the cert module",
-     "do": "Writes a throwaway root in the runner temp folder with both provider aliases (the module declares aws.us_east_1) and placeholder inputs, then init and validate.",
+     "t": "Test the components",
+     "do": "init -backend=false and terraform test, with simulated providers, in each module that has tests.",
      "steps": [
-      "Validate Certificate Module"
+      "Test the components"
      ],
      "lines": [
-      190
-     ]
-    },
-    {
-     "t": "Validate the frontend module",
-     "do": "Throwaway root with only the default provider: the module takes the certificate ARN as an input and has no DNS and no us-east-1 resource.",
-     "steps": [
-      "Validate Frontend Module"
-     ],
-     "lines": [
-      222
+      195
      ]
     }
    ]
@@ -453,8 +453,8 @@ const DATA = {
       "Setup Python"
      ],
      "lines": [
-      252,
-      255
+      213,
+      216
      ]
     },
     {
@@ -464,7 +464,7 @@ const DATA = {
       "Install Pinned Tools"
      ],
      "lines": [
-      260
+      221
      ]
     },
     {
@@ -474,7 +474,7 @@ const DATA = {
       "cfn-lint"
      ],
      "lines": [
-      274
+      235
      ]
     },
     {
@@ -484,7 +484,7 @@ const DATA = {
       "SAM Validate (lint)"
      ],
      "lines": [
-      284
+      245
      ]
     },
     {
@@ -494,7 +494,7 @@ const DATA = {
       "SAM Build (root template)"
      ],
      "lines": [
-      288
+      249
      ]
     },
     {
@@ -504,7 +504,7 @@ const DATA = {
       "Checkov"
      ],
      "lines": [
-      291
+      252
      ]
     }
    ]
@@ -517,15 +517,17 @@ const DATA = {
    "summary": "Checks the deploy and guard scripts in scripts/ with fake AWS clients: no credentials and no network.",
    "tasks": [
     {
-     "t": "Check out, set up Python",
-     "do": "Gets the code and Python 3.14.",
+     "t": "Check out, install tools",
+     "do": "Gets the code, the pinned Terraform and Terragrunt (the Terraform guard tests run them offline) and Python 3.14.",
      "steps": [
       "Checkout Repository",
+      "Setup IaC Tooling",
       "Setup Python"
      ],
      "lines": [
-      301,
-      304
+      262,
+      266,
+      272
      ]
     },
     {
@@ -535,7 +537,7 @@ const DATA = {
       "Install Dependencies"
      ],
      "lines": [
-      311
+      279
      ]
     },
     {
@@ -546,8 +548,8 @@ const DATA = {
       "Ruff Format"
      ],
      "lines": [
-      314,
-      317
+      282,
+      285
      ]
     },
     {
@@ -557,7 +559,7 @@ const DATA = {
       "Mypy"
      ],
      "lines": [
-      320
+      288
      ]
     },
     {
@@ -567,7 +569,7 @@ const DATA = {
       "Test"
      ],
      "lines": [
-      323
+      291
      ]
     }
    ]

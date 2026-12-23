@@ -1,4 +1,16 @@
+# Spec 011: CloudFormation deploys this repository; this Terraform tree is prepared offline only. Every command not
+# listed below (plan included, unknown ones too) stops here.
 locals {
+  offline_commands = ["fmt", "init", "validate", "render"]
+  backend_args = [
+    for arg in get_terraform_cli_args() : arg
+    if length(regexall("^--?(backend|migrate-state|force-copy)", arg)) > 0 && arg != "-backend=false"
+  ]
+  checked_command = (
+    contains(local.offline_commands, get_terraform_command()) && length(local.backend_args) == 0 ? get_terraform_command() :
+    tonumber("blocked by spec 011: only offline commands are allowed")
+  )
+
   # Read environment variables
   env_vars = read_terragrunt_config(find_in_parent_folders("env.hcl"))
   env      = local.env_vars.locals.env
@@ -17,6 +29,14 @@ locals {
     "app-name"     = "calc-web"
     "repo-name"    = "over-engineered-simple-calculator-webpage"
     "env-type"     = local.env
+  }
+}
+
+# A plain init reaches the backend: every init, automatic ones included, runs without it.
+terraform {
+  extra_arguments "offline_init" {
+    commands  = ["init"]
+    arguments = ["-backend=false"]
   }
 }
 

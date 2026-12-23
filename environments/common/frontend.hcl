@@ -11,7 +11,8 @@ terraform {
 
 # The certificate comes from the cert unit; its output exists only once the certificate is issued.
 dependency "cert" {
-  config_path = "${get_terragrunt_dir()}/../cert"
+  config_path  = "${get_terragrunt_dir()}/../cert"
+  skip_outputs = true # offline only, see the guard in root.hcl
 
   mock_outputs = {
     certificate_arn = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
@@ -21,7 +22,8 @@ dependency "cert" {
 
 # CloudFront routes /auth/* to the BFF function URL and is allowed to invoke it.
 dependency "auth_bff" {
-  config_path = "${get_terragrunt_dir()}/../auth-bff"
+  config_path  = "${get_terragrunt_dir()}/../auth-bff"
+  skip_outputs = true # offline only, see the guard in root.hcl
 
   mock_outputs = {
     function_name       = "mock-function-name"

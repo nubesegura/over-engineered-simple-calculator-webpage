@@ -68,3 +68,8 @@ modules/**/.terraform.lock.hcl
 # Local test-user credentials and e2e runs
 .secrets/
 e2e-runs/
+
+# Local environment files
+.env
+.env.*
+!.env.example

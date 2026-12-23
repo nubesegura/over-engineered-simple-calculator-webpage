@@ -1,0 +1,4 @@
+# One line per released tag of nubesegura-terraform-modules: <tag> <commit SHA of the tag>. CI fails when a recorded
+# tag is missing or has moved, and when a source uses a tag that is not recorded here.
+v0.5.0 918c45c3ad3e823868f9c40b4dec919a6ce822b6
+v0.8.0 53cba5552ac2c1e114bb2c65b7c8d77500ae33c8

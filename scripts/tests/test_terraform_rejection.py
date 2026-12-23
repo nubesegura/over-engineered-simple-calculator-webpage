@@ -6,7 +6,9 @@ script, a conditional guard or an extra Terraform step turns these tests red.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -14,7 +16,13 @@ from typing import Any
 import pytest
 import yaml
 
-WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github" / "workflows"
+ROOT_HCL = ROOT / "environments" / "root.hcl"
+# ci.yml validates and tests offline; no workflow may run a command that reaches the cloud.
+CLOUD_COMMAND = re.compile(
+    r"\bterra(form|grunt)\b[^\n]*?\s(plan|apply|import|destroy|run|run-all|output|show)\b"
+)
 GUARDED = ["certificate.yml", "deploy.yml", "destroy-dev.yml"]
 GATED = ["deploy-dev.yml", "deploy-prod.yml"]
 GUARD_NAME = "Reject the Terraform path"
@@ -154,3 +162,113 @@ def test_ci_and_deploy_share_the_same_gate(name: str) -> None:
     assert jobs["ci"]["if"] == jobs["deploy"]["if"]
     assert "workflow_dispatch" in jobs["ci"]["if"]
     assert "DEPLOY_ON_PUSH" in jobs["ci"]["if"]
+
+
+@pytest.mark.parametrize("path", sorted(WORKFLOWS.glob("*.y*ml")), ids=lambda p: p.name)
+def test_no_workflow_plans_applies_imports_or_destroys_with_terraform(path: Path) -> None:
+    for _, job in jobs_with_steps(path.name):
+        for step in job["steps"]:
+            run = str(step.get("run", ""))
+            body = "\n".join(line for line in run.splitlines() if "::error::" not in line)
+            assert not CLOUD_COMMAND.search(body), step.get("name")
+
+
+def test_the_root_keeps_the_guard() -> None:
+    lines = ROOT_HCL.read_text(encoding="utf-8").splitlines()
+    text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+    allowed = re.search(r"^\s*offline_commands\s*=\s*\[([^\]]*)\]", text, re.MULTILINE)
+    assert allowed
+    assert sorted(re.findall(r'"([^"]*)"', allowed.group(1))) == [
+        "fmt",
+        "init",
+        "render",
+        "validate",
+    ]
+    # Whole expression: an added "|| true" or a plain value in place of tonumber is red.
+    assert re.search(
+        r"checked_command\s*=\s*\(\s*contains\(local\.offline_commands, get_terraform_command\(\)\)"
+        r"\s*&& length\(local\.backend_args\) == 0\s*\?\s*get_terraform_command\(\)\s*:"
+        r'\s*tonumber\("blocked by spec 011',
+        text,
+    )
+    assert re.search(r'arguments\s*=\s*\["-backend=false"\]', text)
+
+
+@pytest.fixture(scope="module")
+def tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Copy of the Terraform tree as its own git repository (the units use get_repo_root)."""
+    if not (shutil.which("terragrunt") and shutil.which("terraform")):
+        stop = pytest.fail if os.environ.get("CI") else pytest.skip
+        stop("terragrunt and terraform are not installed")
+    target = tmp_path_factory.mktemp("repo")
+    ignore = shutil.ignore_patterns(".terraform", ".terragrunt-cache", "secrets.yml")
+    for name in ("environments", "modules", "src/auth_bff/src", "src/auth_bff/handler.py"):
+        source = ROOT / name
+        if source.is_dir():
+            shutil.copytree(source, target / name, ignore=ignore)
+        else:
+            shutil.copy(source, target / name)
+    subprocess.run(["git", "init", "-q", str(target)], check=True, timeout=20)
+    return target
+
+
+def terragrunt(tree: Path, unit: str, *args: str) -> tuple[int, str]:
+    """Run in a unit with no credentials, a false bucket name and a closed AWS endpoint."""
+    home = tree / "home"
+    home.mkdir(exist_ok=True)
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(home),
+        "AWS_CONFIG_FILE": os.devnull,
+        "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+        "AWS_EC2_METADATA_DISABLED": "true",
+        "AWS_ENDPOINT_URL": "http://127.0.0.1:9",
+        "TG_NON_INTERACTIVE": "true",
+        "TF_STATE_BUCKET": "false-bucket-name",
+    }
+    env.update({k: v for k, v in os.environ.items() if k.startswith("TF_PLUGIN_CACHE")})
+    result = subprocess.run(
+        ["terragrunt", *args],
+        cwd=tree / "environments" / unit,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("plan",),
+        ("apply",),
+        ("import", "aws_sns_topic.x", "x"),
+        ("destroy",),
+        ("output",),
+        ("state", "list"),
+        ("run", "--all", "--", "plan"),
+        ("init", "-migrate-state"),
+        ("init", "-backend=true"),
+    ],
+    ids=" ".join,
+)
+def test_the_root_stops_a_cloud_command(tree: Path, command: tuple[str, ...]) -> None:
+    code, out = terragrunt(tree, "dev/edge/auth", *command)
+    assert code != 0
+    assert "spec 011" in out
+
+
+@pytest.mark.parametrize("unit", ["prod/edge/cert", "prod/edge/frontend"])
+def test_the_root_stops_a_plan_in_prod(tree: Path, unit: str) -> None:
+    code, out = terragrunt(tree, unit, "plan")
+    assert code != 0
+    assert "spec 011" in out
+
+
+# The units with dependencies: mocks are used and the automatic init stays without backend.
+@pytest.mark.parametrize("unit", ["dev/edge/frontend", "prod/edge/auth-bff"])
+def test_validate_passes_offline(tree: Path, unit: str) -> None:
+    code, out = terragrunt(tree, unit, "validate")
+    assert code == 0, out
