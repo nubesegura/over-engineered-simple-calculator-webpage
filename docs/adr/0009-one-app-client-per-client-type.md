@@ -1,6 +1,6 @@
 # ADR 0009: One app client per client type
 
-- Status: Accepted (design approved by the owner 2026-10-25, spec 007; decisions OD7-1 to OD7-4). The residual gaps P1 to P4 listed below are proposed for acceptance and are recorded in the security notes of the README (G11).
+- Status: Accepted (design approved by the owner 2026-10-25, spec 007; decisions OD7-1 to OD7-4). The considerations P1 to P4 are listed below.
 
 ## Context
 
@@ -31,5 +31,5 @@ Each client type has its own app client in the same pool; clients are not shared
 - **Refresh tokens on developer machines (P4):** valid 24 hours unless revoked; a shorter prod window is a future decision.
 - The confidential client keeps its property from ADR 0004 only for itself.
 - A third hand-off value exists; the `websocket` repository has no `dev` GitHub environment yet, so the dev value has not been copied there.
-- The public client exists in dev only (deployed 2026-10-25); prod gets it with its next Terraform deploy or with backlog B003.
+- The public client is defined in both the Terraform code and the CloudFormation templates.
 - The prod stack policy also protects it from replacement or deletion (applies once prod is CloudFormation-owned).

@@ -60,13 +60,13 @@ environments/
   <env>/edge/frontend/     Thin Terragrunt unit
   <env>/edge/auth/         Thin Terragrunt unit
   <env>/edge/auth-bff/     Thin Terragrunt unit
-templates/                 CloudFormation/SAM templates (auth, cert, auth-bff, frontend), stacks.json, prod stack policy
+templates/                 CloudFormation/SAM templates (root with nested auth, auth-bff, frontend; cert), stacks.json, four prod stack policies
 parameters/                `<env>-us-east-2.json`: values and mandatory tags for the CloudFormation path
 samconfig.toml             SAM build and package settings ([dev] and [prod])
-scripts/                   cfn_deploy.py, iac_owner_guard.py, iac_inventory.py, post_destroy_check.py, tests/
+scripts/                   cfn_deploy.py, cert_stack.py, iac_owner_guard.py, iac_inventory.py, post_destroy_check.py, tests/
 scripts/e2e/               Recorded browser test of the deployed dev site (dev only), see its README
 docs/                      Architecture, technical and functional docs, ADRs, migrations, architect_components.* and architect_layers.* diagrams
-.github/                   CI, reusable deploy workflow, dev/prod entrypoints
+.github/                   CI, reusable deploy and certificate workflows, dev/prod entrypoints
 ```
 
 ## Infrastructure
@@ -86,12 +86,14 @@ Per environment (each one deployed to its own AWS account, region `us-east-2`):
 
 ### Why part of the stack is in us-east-1
 
-The stack is deployed to `us-east-2`, but CloudFront only accepts ACM certificates issued in **us-east-1**, and ACM publishes the `DaysToExpiry` metric only in the region of the certificate. `root.hcl` therefore generates two AWS providers, the default one (`us-east-2`) and an alias `aws.us_east_1`, and `modules/frontend` declares it with `configuration_aliases`. Only these resources use the alias: the certificate and its validation, and the expiry alarms with their SNS topic and subscription. Everything else (bucket, OAC, distribution, Route 53 records, Cognito, the BFF and its alarms) uses the default provider; CloudFront and Route 53 are global. Names of the us-east-1 resources carry `useast1` instead of the deployment region. Confirm the SNS email subscription from the inbox after the first apply.
+The stack is deployed to `us-east-2`, but CloudFront only accepts ACM certificates issued in **us-east-1**, and ACM publishes the `DaysToExpiry` metric only in the region of the certificate. `root.hcl` therefore generates two AWS providers, the default one (`us-east-2`) and an alias `aws.us_east_1`, and `modules/cert` declares it with `configuration_aliases`. Only these resources use the alias: the certificate and its validation, and the expiry alarms with their SNS topic and subscription. Everything else (bucket, OAC, distribution, Cognito, the BFF and its alarms) uses the default provider; CloudFront is global. Names of the us-east-1 resources carry `useast1` instead of the deployment region. This describes the Terraform path; on the CloudFormation path the us-east-1 resources are the separate certificate stack. Confirm the SNS email subscription from the inbox after the first deployment.
 
-| Environment | Domain | Hosted zone |
-|---|---|---|
-| dev | `over-engineered-simple-calculator.dev.nube-segura.com` | `dev.nube-segura.com` (delegated from the parent zone) |
-| prod | `over-engineered-simple-calculator.nube-segura.com` | `nube-segura.com` |
+| Environment | Domain |
+|---|---|
+| dev | `over-engineered-simple-calculator.dev.nube-segura.com` |
+| prod | `over-engineered-simple-calculator.nube-segura.com` |
+
+The hosted zones are not managed here: the DNS repository applies the records from the published contract.
 
 The naming convention (`<acronym>-<region>-<context>[-<descriptor>]-<env-type>`), the five mandatory tags and the S3 remote state follow the sls repository. All differences between environments are in `environments/<env>/env.hcl`.
 
@@ -185,11 +187,21 @@ The infrastructure is deployed with **CloudFormation/SAM** (`templates/`, `param
 - **Owner guard.** One tool owns an environment at a time. `scripts/iac_owner_guard.py` runs first in the Deploy and Destroy workflows, reads what exists (CloudFormation stacks of `templates/stacks.json` in both regions, and the Terraform state objects, counted in memory) and stops when the environment belongs to the other tool, to both, or when the owner cannot be read (it fails closed). Exit codes: 0 free or owned by the selected tool, 2 owned by the other tool, 3 both, 4 not determined.
 - **Change-set guard.** `cfn_deploy.py` creates a change set per stack and executes it only if it contains additions and modifications that are not replacements; a replacement, removal, import or unknown change is refused and the change set is deleted. Stacks in a failed or in-progress state are refused; only dev can recover a `ROLLBACK_COMPLETE` stack (`--recover-rollback`, passed by the workflow for dev only).
 - **Stacks (spec 010).** Two stacks per environment: the root stack `stk-useast2-oecalc-web-<env>` (us-east-2, SAM), which nests `auth`, `auth-bff` and `frontend`, and the certificate stack `stk-useast1-oecalc-web-cert-<env>` (us-east-1). The stacks of the old four-stack layout must not exist in the account; a front check stops the deploy if they do.
-- **Status (2026-10-25).** Dev is owned by CloudFormation: it was deployed on 2026-10-24 with the former four-stack layout; the layout above has not been deployed yet. **Prod stays owned by Terraform** and has no CloudFormation stack; moving it is deferred to backlog item B003 (artifacts bucket in the prod account, rehearsal, destroy with Terragrunt and recreate with CloudFormation, hand-off to the other repositories, each with its own authorization). Until then the workflows cannot deploy prod: if Terraform still owns it, the owner guard stops the job (exit 2, nothing changes), and `IAC_TOOL=terraform` is rejected.
+- **Status.** Both environments are owned by CloudFormation: dev and prod were deployed with the layout above (prod on 2026-12-15, from `main`). Backlog item B003 (moving prod from Terraform) was dropped. The Terraform code is kept as the offline-validated twin.
 
 #### Deploy with CloudFormation (GitHub Actions)
 
-The workflows `deploy-dev.yml` (push to `develop`) and `deploy-prod.yml` (push to `main`) call `deploy.yml`. With `IAC_TOOL=cloudformation` it validates the configuration, logs in with OIDC, checks the account, runs the owner guard, packages the BFF with SAM and runs `cfn_deploy.py deploy --env <env>`, prints the Cognito hand-off, builds and publishes the page, and runs the page and BFF smoke tests. Prerequisite in each account: the shared artifacts bucket of the add-ons repository, whose name is read from the SSM parameter `/addons/org/sam-artifacts/bucket-name` (deployed in dev; **not** deployed in prod yet). In prod the deploy also needs `WAF_WEB_ACL_ARN`, and it sets termination protection and a stack policy that denies replacement or deletion of the user pool, app client, secret, distribution and web bucket.
+Run order per environment (the DNS records are applied by the DNS repository from the published contract, see [`docs/dns-contract.md`](docs/dns-contract.md)):
+
+1. **Certificate DEV / Certificate PROD** (`certificate-dev.yml`, `certificate-prod.yml`, manual, calling `certificate.yml`): creates the certificate stack, publishes the validation record in SSM and waits for the certificate. A first run ends red on purpose.
+2. The DNS repository applies the validation record.
+3. Run the Certificate workflow again until it is green (certificate issued).
+4. **Deploy DEV / Deploy PROD** (`deploy-dev.yml`, `deploy-prod.yml`, calling `deploy.yml`): with `IAC_TOOL=cloudformation` it validates the configuration, logs in with OIDC, checks the account, runs the front checks and the owner guard, packages the BFF with SAM and runs `cfn_deploy.py deploy --env <env>`, publishes the alias records of the DNS contract (both inside `cfn_deploy.py`), then shows the Cognito hand-off, builds and publishes the page and runs the page and BFF smoke tests. A deploy stops if the certificate is missing or not issued.
+5. The DNS repository applies the alias records.
+
+A push to `develop` or `main` runs CI and the deploy only when the repository variable `DEPLOY_ON_PUSH` is `true`; otherwise it runs no CI and no deploy (`security-scan.yml` and `custom-rules-scan.yml` still run) and the deploy is started by hand (`workflow_dispatch`). Deploy DEV also has the modes `review-only`, `evidence` and `check-nested-policy`.
+
+Prerequisite in each account: the shared artifacts bucket of the add-ons repository, whose name is read from the SSM parameter `/addons/org/sam-artifacts/bucket-name`. In prod the deploy also needs `WAF_WEB_ACL_ARN`, and it sets termination protection and stack policies that deny replacement or deletion of the user pool, app clients, secret, distribution and web bucket (the Certificate workflow does the same for the certificate) (see [`templates/README.md`](templates/README.md)).
 
 #### Run the scripts by hand
 
@@ -237,7 +249,7 @@ aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths 
 
 ## Deployment order
 
-1. **This repository first**: deploy `dev` (push to `develop`) or `prod` (push to `main`; see the `IAC_TOOL` note above, prod cannot be deployed by the workflows until B003). The workflow creates the pool, the BFF and the distribution, publishes the page and prints the three Cognito values (two for the backends, one public client ID for the `websocket` repository).
+1. **This repository first**: run the Certificate workflow and the Deploy workflow of the environment in the order above (`dev` from `develop`, `prod` from `main`). The workflow creates the pool, the BFF and the distribution, publishes the page and prints the three Cognito values (two for the backends, one public client ID for the `websocket` repository).
 2. Confirm the SNS email subscriptions, and create the user(s) with a permanent password.
 3. **Then the variables**: create `COGNITO_USER_POOL_ID` and `COGNITO_APP_CLIENT_ID` in the matching GitHub environment of each backend repository, and `COGNITO_PUBLIC_APP_CLIENT_ID` in the `websocket` repository.
 4. **Then the backend** repositories, which validate tokens with that pool. Their record under `api.<web domain>` is created from the shared-resources repository (see [Shared API hostname](#shared-api-hostname)); this repository is not deployed again for it.
@@ -245,17 +257,16 @@ aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths 
 ## CI/CD (gitflow)
 
 - `ci.yml` (pull requests to `develop` / `main`, reused by the deploys): Flutter job (`flutter analyze`, `flutter test`, `flutter build web --no-web-resources-cdn`), BFF job (installs the fully pinned `requirements-dev.txt`, `ruff check`, `ruff format --check`, `mypy`, `lint-imports`, `pytest` with at least 85% coverage), IaC job (`terraform fmt`, `terragrunt hcl fmt`, mandatory tags and remote state checks), a Terraform job (`terraform validate` of each module, without credentials), a `cloudformation-lint` job (`cfn-lint`, `sam validate --lint` and `checkov` over `templates/`, on every run whatever `IAC_TOOL` is) and a `scripts` job (`ruff`, `mypy` and `pytest` for `scripts/`, including the offline e2e tool tests).
-- `security-scan.yml` (pull requests and pushes, weekly): pip-audit, Snyk Open Source, gitleaks, template drift and Dependabot coverage checks.
+- `security-scan.yml` (pull requests and pushes, weekly): pip-audit, gitleaks, template drift and Dependabot coverage checks, and Snyk Open Source only when the repository variable `SKIP_SNYK` is `false` (it runs after pip-audit passes; any other value skips it).
 - Dependabot (weekly, minor and patch grouped) covers `pub`, `pip` (`/src/auth_bff`, `/scripts`, `/scripts/e2e`), GitHub Actions and Terraform.
-- `deploy-dev.yml` (push to `develop`) and `deploy-prod.yml` (push to `main`) run CI and then `deploy.yml`: configuration check, OIDC login, account check, owner guard, then `cfn_deploy.py deploy` (`IAC_TOOL=cloudformation`, the default and only accepted value), the Cognito hand-off summary, Flutter build, `s3 sync`, CloudFront invalidation, a smoke test of the public URL and a smoke test of the BFF (`POST /auth/refresh` without a cookie must answer 401 with a JSON body).
+- `deploy-dev.yml` (push to `develop`, when `DEPLOY_ON_PUSH` is `true`, or a manual run) and `deploy-prod.yml` (the same for `main`) run CI and then `deploy.yml`: configuration check, OIDC login, account check, owner guard, then `cfn_deploy.py deploy` (`IAC_TOOL=cloudformation`, the default and only accepted value), the Cognito hand-off summary, Flutter build, `s3 sync`, CloudFront invalidation, a smoke test of the public URL and a smoke test of the BFF (`POST /auth/refresh` without a cookie must answer 401 with a JSON body).
 
-Each GitHub environment (`dev`, `prod`) needs the secrets `ROLE_ARN`, `AWS_ACCOUNT_ID` and `SUPPORT_EMAIL` (alert address) and the variable `AWS_REGION`. No hosted zone variable is needed: the Route 53 records are applied by the DNS repository from the published contract. The `prod` environment also needs the variable `WAF_WEB_ACL_ARN`, and should require reviewers so the apply waits for a manual approval.
+Each GitHub environment (`dev`, `prod`) needs the secrets `ROLE_ARN`, `AWS_ACCOUNT_ID` and `SUPPORT_EMAIL` (alert address) and the variable `AWS_REGION`. No hosted zone variable is needed: the Route 53 records are applied by the DNS repository from the published contract. The `prod` environment also needs the variable `WAF_WEB_ACL_ARN`. Deployments to `prod` are accepted only from `main`.
 
 ## Gitflow and first deployment
 
-- A push to `develop` runs CI and then deploys **dev** (GitHub environment `dev`).
-- A push to `main` runs CI and then deploys **prod** (GitHub environment `prod`) after the **manual approval** of the `prod` environment (configure required reviewers on it). Prod is Terraform-owned until B003, so the owner guard stops the deploy (exit 2, nothing changes); `IAC_TOOL=terraform` is rejected.
-- A deploy from any other branch is refused.
+- A push to `develop` runs CI and then deploys **dev** (GitHub environment `dev`), and a push to `main` does the same for **prod** (GitHub environment `prod`), only when the repository variable `DEPLOY_ON_PUSH` is `true`. Otherwise a push runs no CI and no deploy job (the scan workflows still run); the deploy workflows are run by hand.
+- A deploy of `prod` from any other branch is refused, and the certificate and deploy workflows need the GitHub environment of the target.
 
 Each GitHub environment needs:
 
@@ -269,12 +280,21 @@ Each GitHub environment needs:
 | Variable | `AI_API_BASE_URL` | Optional: https address of the AI Assistant API, passed as `--dart-define=AI_API_BASE_URL=<value>` only when set. Empty = the AI Assistant tab shows "not available" and no request is sent. Must start with `https://`; in prod it must not contain `.dev.` |
 | Variable | `API_BASE_URL` | Optional: build-time override of the Service URL label (empty = calculated address) |
 | Variable | `WAF_WEB_ACL_ARN` | **prod only**: existing CloudFront-scope web ACL in us-east-1 |
+| Variable | `WS_BASE_URL`, `EVENTS_REALTIME_DOMAIN`, `EVENTS_HTTP_DOMAIN`, `GRAPHQL_URL` | Optional, dev only (real-time mode and live history); the deploy refuses them in prod |
+
+Repository-level variables (not per environment):
+
+| Name | Notes |
+|---|---|
+| `DEPLOY_ON_PUSH` | `true`: a push to `develop` or `main` runs CI and the deploy. Otherwise a push runs no CI and no deploy (the scan workflows still run); manual runs always run |
+| `RUN_CI_ON_GITHUB` | `false` skips the jobs of the Certificate workflows (temporary owner switch) |
+| `SKIP_SNYK` | `false` runs Snyk Open Source in `security-scan.yml`; any other value or unset skips it |
 
 The OIDC deployment role needs permissions for the services below (a checklist; the policy itself is not defined in this repository):
 
 - [ ] Cognito (user pool and app client)
 - [ ] Secrets Manager (the app client secret)
-- [ ] CloudFormation (stacks, change sets, stack policy and termination protection) and the SAM transform, both regions
+- [ ] CloudFormation (stacks, nested stacks, change sets, stack policy and termination protection) and the SAM transform, both regions
 - [ ] S3 (objects under the prefix `over-engineered-simple-calculator-webpage/<env>` of the shared artifacts bucket) and SSM read of `/addons/org/sam-artifacts/bucket-name`
 - [ ] SNS (topic, policy and email subscription)
 - [ ] Lambda (function, function URL and resource policy)
@@ -316,9 +336,9 @@ The design and its known gaps were reviewed before implementation. Summary of th
 | G6 | CloudFront maps 403 and 404 to the app page, which could hide an origin misconfiguration of `/auth`. Mitigated by the BFF smoke test in the deploy. |
 | G7 | No CloudFront geographic restriction or standard logging. |
 | G8 | The SNS topic of the BFF alarms is not encrypted with a customer managed key. Decision: no KMS for SNS unless the owner asks for it (about USD 1 per month per environment). |
-| G9 | The BFF execution role has no permissions boundary. No boundary policy exists in the accounts today; consider one in the future if it is created. |
-| G10 | The app client secret is in the Terraform state (encrypted S3 bucket; only for Terraform-owned environments, prod today) and in Secrets Manager; CloudFormation-owned environments (dev) have no state file. A lost or leaked secret needs a new app client, whose ID the backends must receive again. No further fix needed at this scale. |
-| G11 | The public app client (spec 007, dev only for now) has no secret, so direct password guessing against Cognito with its client ID bypasses the BFF and the prod WAF (P1), and a flood or lockout through it also blocks BFF logins because the user lockout and the account sign-in quota are shared (P2). ID tokens issued to developer machines are accepted by backends that check only the issuer (P3), and its refresh tokens (24 hours) live on developer machines or CI runners (P4). Compensating: administrator-created users only, 12-character passwords, generic errors, Cognito lockout, no sign-in alarm. Revisit before prod (B003). P1 to P4 are proposed for the owner's acceptance; they are listed in the design review. |
+| G9 | Closed: the BFF execution role carries the account baseline permissions boundary (`PermissionsBoundaryName` in the parameter files). |
+| G10 | The app client secret is in the Terraform state (encrypted S3 bucket; only for a Terraform-owned environment, none today) and in Secrets Manager; CloudFormation-owned environments (dev and prod) have no state file. A lost or leaked secret needs a new app client, whose ID the backends must receive again. No further fix needed at this scale. |
+| G11 | The public app client (spec 007) is for command-line tools and end-to-end tests only; the BFF never uses it. Design considerations are recorded in [ADR 0009](docs/adr/0009-one-app-client-per-client-type.md). |
 
 Per client: the confidential client closes direct password guessing only if Cognito refuses `InitiateAuth` without the secret hash, so that passwords can only be tried through the BFF with it (checked in dev after the first deployment, task 6.6; **not yet verified**). The public client does not have that protection, see G11.
 
@@ -328,14 +348,13 @@ Other facts: the cookie is `HttpOnly`, `Secure`, `SameSite=Strict`, path `/auth`
 
 `scripts/e2e/` holds a recorded browser test of the deployed **dev** site: sign in with a test user, session cookie checks, sign out, refusal of the closed session and collection of the BFF logs and alarm states, with a secret guard on every artifact. Prod is refused by every tool. Usage and output: [`scripts/e2e/README.md`](scripts/e2e/README.md).
 
-## Known limits (dated 2026-10-25)
+## Known limits (dated 2026-12-18)
 
-- The email subscription of the dev BFF alerts topic is `PendingConfirmation`: alarm notifications of the BFF are not verified in dev until the address confirms it (the certificate topic is confirmed).
-- The `ec2` repository still holds the Cognito identifiers of the dev environment that existed before spec 006; the other backend repositories got the new dev values. The `websocket` repository has no `dev` GitHub environment, so it cannot receive them, nor `COGNITO_PUBLIC_APP_CLIENT_ID` of dev.
-- The public app client exists in dev only (deployed 2026-10-25). Prod gets it with its next Terraform deploy or with B003; the Terraform side was validated offline only (`terraform validate`), no plan was run against a real environment.
-- Dev has no backend behind `api.<dev host>` (that hostname belongs to shared-resources and has no service behind it yet), so the calculation step of the e2e test is informational.
+- Delivery of the alarm notifications is verified only where the owner confirmed the email subscription; check the state of the SNS subscriptions of each environment before relying on them.
+- The `ec2` repository still holds the Cognito identifiers of the dev environment that existed before spec 006; the other backend repositories got the new dev values. The `websocket` repository has no `dev` GitHub environment, so it cannot receive them, nor `COGNITO_PUBLIC_APP_CLIENT_ID` of dev (state of 2026-10-25, not re-checked).
+- Dev has no backend behind `api.<dev host>` (that hostname belongs to shared-resources) at the last check, so the calculation step of the e2e test is informational.
 - A dev e2e test user (`test-user-1@example.com`) is kept in the dev pool by owner decision. Delete it with `python scripts/e2e/create_test_user.py --delete`.
-- Prod has no CloudFormation stack and the prod rehearsal (`--parameters-env prod --review-only`) was not run: both wait for B003.
+- The Terraform code is validated offline only; no plan was run against a real environment.
 
 ## Migrating from the ECS repository
 
