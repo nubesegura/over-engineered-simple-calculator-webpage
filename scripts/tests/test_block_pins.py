@@ -52,6 +52,6 @@ def test_sources_and_commits(tmp_path: Path, ref: str, recorded: str, expected: 
 
     assert block_pins.main(tmp_path, str(remote)) == expected
 
-    # A recorded pin is checked even when no source uses it.
+    # Without a single block source the check fails, so an emptied tree cannot pass.
     (tree / "main.tf").unlink()
-    assert block_pins.main(tmp_path, str(remote)) == int(recorded != "")
+    assert block_pins.main(tmp_path, str(remote)) == 1

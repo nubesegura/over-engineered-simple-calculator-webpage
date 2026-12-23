@@ -22,8 +22,13 @@ dependency "auth" {
 }
 
 inputs = {
-  # The module is copied to the Terragrunt cache, so the code folder is passed as a path.
-  source_dir         = "${get_repo_root()}/src/auth_bff"
+  # Stored package of the function. Building and uploading it belongs to the cutover: offline runs use placeholders.
+  artifact = {
+    bucket     = get_env("BFF_ARTIFACT_BUCKET", "offline-placeholder")
+    key        = get_env("BFF_ARTIFACT_KEY", "offline-placeholder.zip")
+    sha256_b64 = get_env("BFF_ARTIFACT_SHA256", "${format("%043d", 0)}=")
+  }
+
   app_client_id      = dependency.auth.outputs.app_client_id
   client_secret_name = dependency.auth.outputs.app_client_secret_name
   client_secret_arn  = dependency.auth.outputs.app_client_secret_arn

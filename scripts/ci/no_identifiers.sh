@@ -12,7 +12,8 @@
 #           the text `[0-9]{12}` (AllowedPattern) are not values.
 #   bucket  a literal `bckt-` bucket name in templates, parameters, .github, environments, modules, src,
 #           samconfig.toml. The only allowed lines are the repository's own web bucket name, built from
-#           parameters in templates/frontend.yaml and from variables in modules/frontend/s3.tf.
+#           parameters in templates/frontend.yaml and from variables in modules/frontend/s3.tf, and, in the test
+#           of that component, the same name with the fake account 000000000000.
 #   names   `bckt-addons-`, `-baseline-cfnartifacts-` and the old `tf-state-` pattern in scripts,
 #           .github/workflows, .github/actions, environments and templates (test directories included).
 # Allowed by VALUE, in any directory (tests included): six fake account ids, as exact 12-digit tokens, also
@@ -36,6 +37,7 @@ bucket_areas=(templates parameters .github environments modules src samconfig.to
 name_areas=(scripts .github/workflows .github/actions environments templates)
 frontend_bucket='^templates/frontend\.yaml:[0-9]+:[[:space:]]*BucketName: !Sub "bckt-\$\{RegionCode\}-\$\{Context\}-web-\$\{EnvType\}-\$\{AWS::AccountId\}"$'
 terraform_bucket='^modules/frontend/s3\.tf:[0-9]+:[[:space:]]*bucket_name = "bckt-\$\{local\.name_mid\}-web-\$\{var\.env_type\}-\$\{data\.aws_caller_identity\.current\.account_id\}"$'
+terraform_bucket_test='^modules/frontend/tests/frontend\.tftest\.hcl:[0-9]+:[[:space:]]*condition[[:space:]]*= module\.bucket\.bucket_name == "bckt-useast2-oecalc-web-(dev|prod)-000000000000"( && !module\.bucket\.effective_settings\.force_destroy)?$'
 
 # hits <allow-regex> <grep arguments...>: print matching lines that are not allowed; return 1 when any
 # remain, 0 when clean; a grep error (exit code 2) ends the scan with 2.
@@ -57,7 +59,7 @@ scan() { # exit 1 when a reference is found, 0 when clean, 2 on a grep error suc
   hits "$own|:($fake_ids)\$" -oiP -e '(?<![0-9a-f])[0-9]{12}(?![0-9a-f])' "${areas[@]}" || found=1
   hits "$own|:($fake_ids):\$" -oiE -e 'arn:(aws[a-z-]*|\$\{AWS::Partition\}):[a-z0-9-]*:[a-z0-9-]*:[0-9]{12}:' \
     -e 'arn:(aws[a-z-]*|\$\{AWS::Partition\}):s3:::[a-z0-9]' "${areas[@]}" || found=1
-  hits "$frontend_bucket|$terraform_bucket" -iF -e 'bckt-' "${bucket_areas[@]}" || found=1
+  hits "$frontend_bucket|$terraform_bucket|$terraform_bucket_test" -iF -e 'bckt-' "${bucket_areas[@]}" || found=1
   hits "$own|$fake_buckets" -iE -e 'bckt-addons-|-baseline-cfnartifacts-|tf-state-' "${name_areas[@]}" || found=1
   exit "$found"
 }
@@ -169,6 +171,11 @@ negative_test() {
   sed -i '$d' "$probe/case/templates/frontend.yaml"
   printf '%s\n' 'bucket_name = "bckt-us-east-2-web-dev-123"' >> "$probe/case/modules/frontend/s3.tf"
   (cd "$probe/case" && expect_exit 1 "a second bucket name in modules/frontend/s3.tf")
+  sed -i '$d' "$probe/case/modules/frontend/s3.tf"
+  mkdir -p "$probe/case/modules/frontend/tests"
+  printf '%s\n' '    condition     = module.bucket.bucket_name == "bckt-useast2-oecalc-web-dev-123"' \
+    > "$probe/case/modules/frontend/tests/frontend.tftest.hcl"
+  (cd "$probe/case" && expect_exit 1 "another bucket name in the frontend test")
   # an empty directory has no area at all: the scan must fail with exit code 2
   rm -rf "$probe/case"
   mkdir -p "$probe/case"

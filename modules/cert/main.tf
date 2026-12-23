@@ -3,48 +3,23 @@
 # record is an output, published as a DNS contract record and applied by the DNS repository. Twin of
 # templates/cert.yaml.
 # ---------------------------------------------------------
-data "aws_caller_identity" "current" {}
-
 locals {
   # The certificate, its topic and its alarms live in us-east-1 whatever the region of the other units.
-  name_mid = "useast1-${var.context}"
+  region_code = "useast1"
 }
 
-resource "aws_acm_certificate" "web" {
-  provider = aws.us_east_1
+# No subject alternative names. The block waits until ACM sees the CNAME in public DNS, for 45 minutes at most
+# (the role session of a pipeline lasts 60), and returns the ARN only once the certificate is issued.
+module "certificate" {
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/acm-certificate?ref=v0.8.0"
 
-  domain_name       = var.domain_name
-  validation_method = "DNS" # Automatic renewal (ACM-01)
-  key_algorithm     = "RSA_2048"
-
-  # ACM certificates have no name attribute: the convention goes in the Name tag.
-  tags = {
-    Name = "acm-${local.name_mid}-web-${var.env_type}"
+  providers = {
+    aws = aws.us_east_1
   }
 
-  lifecycle {
-    create_before_destroy = true
-
-    # No subject alternative names are set, so ACM returns exactly one validation option; the
-    # validation_record output relies on it.
-    postcondition {
-      condition     = length(self.domain_validation_options) == 1
-      error_message = "The certificate must have exactly one domain validation option (no subject alternative names)."
-    }
-  }
-}
-
-# No validation_record_fqdns: the resource waits until ACM sees the CNAME in public DNS and issues the
-# certificate. The certificate, topic and alarms above exist before this wait ends.
-resource "aws_acm_certificate_validation" "web" {
-  provider = aws.us_east_1
-
-  certificate_arn = aws_acm_certificate.web.arn
-
-  # Same bound as the CloudFormation path (task 2.4, A16): CERT_WAIT_MINUTES defaults to 45 and
-  # the role session lasts 60 minutes minus 5. Without it the provider default would hold the
-  # run far past the session. The wait only ends in time if the DNS repository applied the record.
-  timeouts {
-    create = "45m"
-  }
+  context     = var.context
+  region_code = local.region_code
+  env_type    = var.env_type
+  descriptor  = "web"
+  domain_name = var.domain_name
 }

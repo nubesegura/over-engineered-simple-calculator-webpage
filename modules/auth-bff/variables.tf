@@ -28,14 +28,9 @@ variable "permissions_boundary_name" {
   }
 }
 
-variable "source_dir" {
-  type        = string
-  description = "Absolute path of src/auth_bff (handler.py and src/auth_bff/**); passed by Terragrunt because the module is copied to a cache folder"
-
-  validation {
-    condition     = length(var.source_dir) > 0
-    error_message = "source_dir is required."
-  }
+variable "artifact" {
+  type        = object({ bucket = string, key = string, sha256_b64 = string })
+  description = "Stored package of the function (S3 bucket, object key and base64 SHA-256 of the object); built and uploaded outside Terraform"
 }
 
 variable "app_client_id" {
@@ -101,6 +96,7 @@ variable "tracing_mode" {
 variable "alert_email" {
   type        = string
   description = "Email subscribed to the BFF alarms (confirm the SNS subscription from the inbox)"
+  sensitive   = true
 
   validation {
     condition     = can(regex("^[^@ ]+@[^@ ]+$", var.alert_email))

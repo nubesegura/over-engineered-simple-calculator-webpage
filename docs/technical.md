@@ -15,7 +15,7 @@ src/auth_bff/                  BFF Lambda
     adapters/outbound/         cognito_identity_provider.py, secrets_manager_secret_reader.py
     config/                    settings.py, container.py (composition root), logging.py
   tests/                       unit/, adapters/, entrypoints/, fakes.py
-modules/auth/                  Cognito user pool, confidential and public app clients, Secrets Manager secret with the client secret
+modules/auth/                  Cognito user pool, public app client (CloudFormation also creates the confidential client and its secret)
 modules/auth-bff/              Lambda, function URL, role, log group, SNS topic, alarms
 modules/frontend/              S3, CloudFront (two origins), response headers policy, ACM, Lambda permissions
 environments/                  root.hcl, common/*.hcl, <env>/env.hcl, <env>/edge/{auth,auth-bff,frontend}
@@ -150,7 +150,7 @@ Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval
 - User pool `cgnp-useast2-oecalc-<env>`: tier `LITE` (**not yet verified** against a deployed pool; the code comment says the same), email is the username, only administrators create users, password minimum length 12 with lowercase, uppercase, number and symbol, temporary password validity 7 days, MFA off, account recovery by administrator only, no advanced security, no identity pool, no hosted UI or domain. Deletion protection `ACTIVE` in prod, `INACTIVE` in dev.
 - App client `cgnc-useast2-oecalc-<env>` (the BFF's client): **confidential** (`generate_secret = true`); flows `ALLOW_USER_PASSWORD_AUTH` and `ALLOW_REFRESH_TOKEN_AUTH` only; refresh token 24 hours, access and ID tokens 1 hour (units set explicitly); token revocation on; user existence errors hidden; no OAuth flows; refresh token rotation off.
 - Public app client `cgnc-useast2-oecalc-wscli-<env>` (spec 007): see [Public app client](#public-app-client).
-- Secrets Manager secret `sm-useast2-oecalc-auth-app-client-<env>`: AWS managed key (the `aws/secretsmanager` alias), no rotation, resource policy that denies non-TLS access, public policies blocked, value is the client secret (Terraform: recovery window 0 days in dev, 30 in prod; CloudFormation has no such property).
+- Secrets Manager secret `sm-useast2-oecalc-auth-app-client-<env>`: AWS managed key (the `aws/secretsmanager` alias), no rotation, resource policy that denies non-TLS access, public policies blocked, value is the client secret (created by CloudFormation; the Terraform code receives only its ARN).
 - Terraform outputs: `user_pool_id`, `user_pool_arn`, `issuer_url`, `app_client_id`, `public_app_client_id`, `app_client_secret_name` and `app_client_secret_arn`. CloudFormation outputs of the `auth` stack: `UserPoolId`, `UserPoolArn`, `IssuerUrl`, `AppClientId`, `PublicAppClientId`, `AppClientSecretName`, `AppClientSecretArn`. The secret value is never an output.
 - The ID token is the bearer; backends check issuer, audience (the confidential app client ID), `token_use=id` and expiry. Tokens of the public client carry a different audience; see [Public app client](#public-app-client).
 
@@ -170,7 +170,7 @@ The Cognito client stays unsigned (`UNSIGNED`): the secret, not AWS credentials,
 
 Where the secret lives and how the BFF gets it:
 
-1. Cognito generates it when the client is created; the IaC tool stores it in the Secrets Manager secret above (CloudFormation takes it from the client attribute, Terraform from the client resource). With Terraform it is also in the state in clear text (a known provider limitation, gap G10); the state bucket must stay encrypted with restricted access. CloudFormation has no state file.
+1. Cognito generates it when the client is created; CloudFormation stores it in the Secrets Manager secret above, taken from the client attribute. The Terraform code does not manage that client or its secret, so it writes no client secret to its state.
 2. The function receives only the secret name in `CLIENT_SECRET_ID`.
 3. At cold start the BFF reads the secret once (`secretsmanager:GetSecretValue`, through the `SecretReader` port and the Secrets Manager adapter) and keeps the value in memory. A missing or unreadable secret makes the function fail at cold start.
 4. The secret and the hashes derived from it are never logged, never put in an error and never returned.
@@ -193,7 +193,7 @@ Spec 007. Decision record: [ADR 0009](adr/0009-one-app-client-per-client-type.md
 - **Where its tokens are valid:** ID tokens carry the public client ID as audience and access tokens carry it as `client_id`. A REST API Cognito authorizer has no client or audience setting, so a backend that checks only the issuer accepts ID tokens from both clients (accepted for now, P3); each backend can restrict the client IDs it accepts in its own project. The BFF does not accept the public client: its `/auth/refresh` calls Cognito with the confidential client and its secret, and Cognito refuses a refresh token issued to another client ("Refresh Token has different Client"), so the BFF answers 401 `session_expired` and clears the cookie (unit test in `src/auth_bff/tests/entrypoints/test_handler.py`; seen live in dev).
 - **Prod stack policy:** `LogicalResourceId/PublicAppClient` is in `templates/stack-policy-auth-prod.json` (the policy of the nested auth stack).
 - **Checked in dev on 2026-10-25** (deployment verification after the deploy): the client has no secret, the two flows and the expected validity; the pool and the confidential client were not modified; sign-in through the public client returned tokens, a wrong password was refused; CloudTrail recorded the client ID and the error code of the failed attempt (visible after about 3 to 5 minutes); the CloudWatch metric `SignInSuccesses` counts successful sign-ins only, so failed ones are visible only in CloudTrail. There is no alarm on sign-ins of this client (owner decision).
-- **Known gap G11** (README, security notes): direct password guessing with this client ID bypasses the BFF and the WAF, the lockout and the account sign-in quota are shared with the BFF logins (P2), and refresh tokens live on developer machines (P4). Proposed for the owner's acceptance, to revisit before prod.
+- **Scope of the public client:** it is for command-line tools and end-to-end tests only; design considerations are recorded in [ADR 0009](adr/0009-one-app-client-per-client-type.md).
 - **Not done:** SRP, MFA, refresh token rotation, a sign-in alarm (backlog B005), backend audience checks (B006).
 
 ## Lambda permissions and role
@@ -221,7 +221,7 @@ A missing variable or an invalid `ALLOWED_ORIGIN` raises `ConfigurationError` at
 
 Cognito client: `boto3` `cognito-idp`, signature `UNSIGNED`, connect timeout 2 s, read timeout 5 s, at most 2 attempts in total. Operations: `InitiateAuth` (`USER_PASSWORD_AUTH`), `GetTokensFromRefreshToken` and `RevokeToken`. Secrets Manager client: signed with the function role, connect timeout 2 s, read timeout 5 s, standard retries.
 
-Terraform variables of the module (all validated): `context`, `env_type`, `source_dir`, `app_client_id`, `client_secret_name`, `client_secret_arn`, `allowed_origin`, `log_retention_days` (30 dev, 365 prod), `tracing_mode` (`PassThrough` dev, `Active` prod), `alert_email`. Outputs: `function_name`, `function_url_domain`.
+Terraform variables of the module (all validated): `context`, `env_type`, `artifact` (stored package: bucket, key, SHA-256), `app_client_id`, `client_secret_name`, `client_secret_arn`, `allowed_origin`, `log_retention_days` (30 dev, 365 prod), `tracing_mode` (`PassThrough` dev, `Active` prod), `alert_email`. Outputs: `function_name`, `function_url_domain`.
 
 ## Logging
 
@@ -288,7 +288,7 @@ Decision records: [ADR 0008](adr/0008-dual-iac-terraform-and-cloudformation.md) 
 - **No backend behind `api.<dev host>`** in dev at the last check (the hostname is owned by shared-resources), so the calculation check of the e2e test is informational.
 - **Dev e2e test user.** `test-user-1@example.com` exists in the dev pool by owner decision; delete it with `python scripts/e2e/create_test_user.py --delete`.
 - **Leftover check gap.** `post_destroy_check.py` finds secrets pending deletion but not CloudFront origin access controls or response headers policies left by an earlier environment.
-- **Terraform path.** Only validated offline; no plan was run against a real environment, and a contract parity test between the Terraform code and the CloudFormation templates is not part of this repository yet.
+- **Terraform path.** Only validated offline; no plan was run against a real environment, and `scripts/tests/test_terraform_parameters.py` compares only the main security and behavior values with the CloudFormation parameters.
 - **Add-ons repository.** The artifacts bucket template lives in `nube-segura-account-addons`; its deploy workflow and the use of SAM or `cloudformation deploy` there are decided in that repository.
 
 ## Page: the API address and where the bearer token is sent

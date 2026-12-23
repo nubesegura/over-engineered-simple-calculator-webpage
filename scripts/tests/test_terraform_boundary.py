@@ -1,4 +1,4 @@
-"""Every aws_iam_role of the Terraform modules carries the baseline permissions boundary (13.2).
+"""Every role of the Terraform modules carries the baseline permissions boundary (13.2).
 
 Once set, the boundary cannot be removed (the baseline denies DeleteRolePermissionsBoundary), so
 a role without it fails to create and dropping it later fails the update. Text scan only.
@@ -44,8 +44,11 @@ def check_roles(files: dict[str, str]) -> tuple[list[str], int]:
 
 
 def _real() -> dict[str, str]:
+    # .terraform holds the downloaded blocks: they are checked in their own repository.
     return {
-        str(p.relative_to(MODULES)): p.read_text(encoding="utf-8") for p in MODULES.rglob("*.tf")
+        str(p.relative_to(MODULES)): p.read_text(encoding="utf-8")
+        for p in MODULES.rglob("*.tf")
+        if ".terraform" not in p.parts
     }
 
 
@@ -54,9 +57,12 @@ def test_every_role_in_modules_has_the_boundary() -> None:
     assert problems == []
 
 
-def test_the_bff_role_is_found_so_the_check_is_not_vacuous() -> None:
-    _, found = check_roles(_real())
-    assert found >= 1
+def test_the_bff_passes_the_boundary_to_the_function_block() -> None:
+    # The role of the function is declared by the lambda-function block.
+    main = (MODULES / "auth-bff" / "main.tf").read_text(encoding="utf-8")
+    assert re.search(
+        r"^\s*permissions_boundary_name\s*=\s*var\.permissions_boundary_name$", main, re.MULTILINE
+    )
 
 
 def test_the_boundary_name_variable_is_declared_and_set_once_in_root_hcl() -> None:

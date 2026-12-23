@@ -3,120 +3,46 @@ data "aws_region" "current" {}
 
 locals {
   # Team naming convention: <acronym>-<region>-<context>[-<descriptor>]-<env-type>
-  name_mid = "${replace(data.aws_region.current.region, "-", "")}-${var.context}"
+  region_code = replace(data.aws_region.current.region, "-", "")
+  name_mid    = "${local.region_code}-${var.context}"
 
-  # S3 bucket names are global: the account ID keeps this one unique.
+  # S3 bucket names are global: the account ID keeps this one unique. The live name has the account last, so
+  # it is passed whole to the block (the block would put the account before the environment).
   bucket_name = "bckt-${local.name_mid}-web-${var.env_type}-${data.aws_caller_identity.current.account_id}"
+
+  # Only this distribution reads the objects; the block adds the TLS-only deny (S3.5).
+  bucket_policy_statements = [{
+    sid        = "AllowCloudFrontServicePrincipalReadOnly"
+    principals = { Service = ["cloudfront.amazonaws.com"] }
+    actions    = ["s3:GetObject"]
+    resources  = ["${module.bucket.bucket_arn}/*"]
+    condition  = { StringEquals = { "AWS:SourceArn" = [module.distribution.distribution_arn] } }
+  }]
 }
 
 # ---------------------------------------------------------
-# Private bucket with the compiled Flutter web app. Only CloudFront reads it (OAC).
+# Private bucket with the compiled Flutter web app. Only CloudFront reads it (OAC). No depends_on between this
+# module and the distribution: it would close a cycle (origin and bucket policy need each other).
 # ---------------------------------------------------------
-resource "aws_s3_bucket" "web" {
-  bucket        = local.bucket_name
+module "bucket" {
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/s3-bucket?ref=v0.9.0"
+
+  context       = var.context
+  region_code   = local.region_code
+  env_type      = var.env_type
+  descriptor    = "web"
+  bucket_name   = local.bucket_name
   force_destroy = var.force_destroy
-}
 
-resource "aws_s3_bucket_ownership_controls" "web" {
-  bucket = aws_s3_bucket.web.id
-
-  rule {
-    object_ownership = "BucketOwnerEnforced"
-  }
-}
-
-resource "aws_s3_bucket_public_access_block" "web" {
-  bucket                  = aws_s3_bucket.web.id
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
-}
-
-resource "aws_s3_bucket_versioning" "web" {
-  bucket = aws_s3_bucket.web.id
-
-  versioning_configuration {
-    status = "Enabled"
-  }
-}
-
-resource "aws_s3_bucket_server_side_encryption_configuration" "web" {
-  bucket = aws_s3_bucket.web.id
-
-  rule {
-    bucket_key_enabled = true
-
-    apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
-    }
-  }
-}
-
-resource "aws_s3_bucket_lifecycle_configuration" "web" {
-  bucket = aws_s3_bucket.web.id
+  # AES256, as the template: the content is public through the distribution and rebuildable.
+  use_service_managed_key = true
 
   # Every deploy overwrites the whole site: do not keep old versions forever.
-  rule {
-    id     = "expire-noncurrent-versions"
-    status = "Enabled"
+  lifecycle_rules = [{
+    id                                     = "expire-noncurrent-versions"
+    noncurrent_version_expiration_days     = var.noncurrent_version_retention_days
+    abort_incomplete_multipart_upload_days = 7
+  }]
 
-    filter {}
-
-    noncurrent_version_expiration {
-      noncurrent_days = var.noncurrent_version_retention_days
-    }
-
-    abort_incomplete_multipart_upload {
-      days_after_initiation = 7
-    }
-  }
-
-  depends_on = [aws_s3_bucket_versioning.web]
-}
-
-data "aws_iam_policy_document" "web" {
-  statement {
-    sid       = "AllowCloudFrontServicePrincipalReadOnly"
-    effect    = "Allow"
-    actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.web.arn}/*"]
-
-    principals {
-      type        = "Service"
-      identifiers = ["cloudfront.amazonaws.com"]
-    }
-
-    condition {
-      test     = "StringEquals"
-      variable = "AWS:SourceArn"
-      values   = [aws_cloudfront_distribution.web.arn]
-    }
-  }
-
-  # S3.5: refuse every request that does not use TLS.
-  statement {
-    sid       = "DenyInsecureTransport"
-    effect    = "Deny"
-    actions   = ["s3:*"]
-    resources = [aws_s3_bucket.web.arn, "${aws_s3_bucket.web.arn}/*"]
-
-    principals {
-      type        = "*"
-      identifiers = ["*"]
-    }
-
-    condition {
-      test     = "Bool"
-      variable = "aws:SecureTransport"
-      values   = ["false"]
-    }
-  }
-}
-
-resource "aws_s3_bucket_policy" "web" {
-  bucket = aws_s3_bucket.web.id
-  policy = data.aws_iam_policy_document.web.json
-
-  depends_on = [aws_s3_bucket_public_access_block.web]
+  policy_statements = local.bucket_policy_statements
 }

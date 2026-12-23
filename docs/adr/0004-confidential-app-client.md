@@ -32,8 +32,8 @@ Result: Cognito should refuse `InitiateAuth` for this client without the secret 
 
 ## Consequences
 
-- **Where the secret lives:** Secrets Manager and the BFF memory. If Terraform ever owns an environment (none does today) the value is also in the Terraform state in clear text, so the state bucket must stay encrypted with restricted access (gap G10). In a CloudFormation-owned environment (dev and prod) the value is not in any state, output or stack event.
-- **Deletion:** Terraform uses a recovery window of 0 days in dev and 30 days in prod. CloudFormation has no recovery window setting; prod stacks get termination protection and stack policies instead (set on the prod stacks deployed on 2026-12-15).
+- **Where the secret lives:** Secrets Manager and the BFF memory. CloudFormation creates it; the Terraform code does not manage it (spec 011), so the value is not in any state, output or stack event (gap G10).
+- **Deletion:** CloudFormation has no recovery window setting; prod stacks get termination protection and stack policies instead (set on the prod stacks deployed on 2026-12-15).
 - **Enabling the secret replaced the app client, so the client ID changed.** Every backend (sls, ecs) needs the current `COGNITO_APP_CLIENT_ID` before its next deployment.
 - **Rotation is manual:** create a new app client (a new ID and a new secret) and hand the new ID to the backends. A lost or leaked secret has the same remedy.
 - **Runtime boto3:** renewal needs `get_tokens_from_refresh_token` in the `boto3` of the Lambda runtime. If it is missing, the function fails at cold start with a clear message. The package has no dependencies today, so if the runtime is too old, **boto3 must be packaged** with the function.
