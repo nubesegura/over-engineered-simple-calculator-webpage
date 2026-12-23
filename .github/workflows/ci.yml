@@ -115,6 +115,10 @@ jobs:
       - name: Terraform Format
         run: terraform fmt -check -recursive modules
 
+      # Every block source is a central release at a tag whose commit is recorded in block-pins.txt. No credentials.
+      - name: Check the block pins
+        run: python3 scripts/block_pins.py
+
       - name: Terragrunt HCL Format
         working-directory: environments
         run: terragrunt hcl fmt --check
@@ -162,7 +166,7 @@ jobs:
           "$RUNNER_TEMP/actionlint/actionlint" -color
 
   terraform-validate:
-    name: Terraform (validate, no credentials)
+    name: Terraform (validate and test, no credentials)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -174,73 +178,30 @@ jobs:
           terraform-version: ${{ env.TERRAFORM_VERSION }}
           terragrunt-version: ${{ env.TERRAGRUNT_VERSION }}
 
-      - name: Validate Modules
+      # Every unit of dev and prod, so every component is validated with its real wiring. environments/root.hcl keeps
+      # it offline (no backend, mocked dependencies); the bucket name is a placeholder. No credentials.
+      - name: Validate every unit
+        env:
+          TF_STATE_BUCKET: offline-placeholder
         run: |
           set -euo pipefail
-          for module in auth auth-bff; do
-            echo "::group::terraform validate modules/$module"
-            terraform -chdir="modules/$module" init -backend=false -input=false
-            terraform -chdir="modules/$module" validate
+          for unit in environments/*/edge/*/; do
+            echo "::group::terragrunt validate $unit"
+            terragrunt validate --non-interactive --working-dir "$unit"
             echo "::endgroup::"
           done
 
-      # The cert module declares the aws.us_east_1 alias, so it is validated through a throwaway
-      # root in RUNNER_TEMP that passes both providers. No credentials are used: validate never
-      # calls AWS.
-      - name: Validate Certificate Module
+      # Components with tests run them; each test simulates every cloud provider.
+      - name: Test the components
         run: |
           set -euo pipefail
-          root="$RUNNER_TEMP/validate-cert"
-          mkdir -p "$root"
-          cat > "$root/main.tf" <<EOF
-          provider "aws" {
-            region = "eu-west-1"
-          }
-
-          provider "aws" {
-            alias  = "us_east_1"
-            region = "us-east-1"
-          }
-
-          module "cert" {
-            source = "$GITHUB_WORKSPACE/modules/cert"
-            providers = {
-              aws           = aws
-              aws.us_east_1 = aws.us_east_1
-            }
-            context     = "validate"
-            env_type    = "dev"
-            domain_name = "app.example.com"
-            alert_email = "ops@example.com"
-          }
-          EOF
-          terraform -chdir="$root" init -backend=false -input=false
-          terraform -chdir="$root" validate
-
-      # The frontend module takes the certificate ARN as input (no DNS and no us-east-1 resource), so
-      # its throwaway root needs only the default provider.
-      - name: Validate Frontend Module
-        run: |
-          set -euo pipefail
-          root="$RUNNER_TEMP/validate-frontend"
-          mkdir -p "$root"
-          cat > "$root/main.tf" <<EOF
-          provider "aws" {
-            region = "eu-west-1"
-          }
-
-          module "frontend" {
-            source = "$GITHUB_WORKSPACE/modules/frontend"
-            context                 = "validate"
-            env_type                = "dev"
-            domain_name             = "app.example.com"
-            certificate_arn         = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
-            bff_function_name       = "validate"
-            bff_function_url_domain = "abc123.lambda-url.us-east-2.on.aws"
-          }
-          EOF
-          terraform -chdir="$root" init -backend=false -input=false
-          terraform -chdir="$root" validate
+          for module in modules/*/; do
+            [ -d "${module}tests" ] || continue
+            echo "::group::terraform test $module"
+            terraform -chdir="$module" init -backend=false -input=false
+            terraform -chdir="$module" test
+            echo "::endgroup::"
+          done
 
   # Runs on every run. Tools are pinned and
   # installed in a venv. Checkov reads the skips declared in each resource Metadata.
@@ -300,6 +261,13 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The tests of environments/root.hcl run Terragrunt offline; in CI they fail when it is missing.
+      - name: Setup IaC Tooling
+        uses: ./.github/actions/setup-iac
+        with:
+          terraform-version: ${{ env.TERRAFORM_VERSION }}
+          terragrunt-version: ${{ env.TERRAGRUNT_VERSION }}
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

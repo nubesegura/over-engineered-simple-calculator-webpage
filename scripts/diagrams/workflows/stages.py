@@ -114,6 +114,11 @@ stages = {
                 "Terraform Format",
             ),
             task(
+                "Check the block pins",
+                "scripts/block_pins.py: every module source is local or a central block at a tag, and every tag in block-pins.txt still points to the recorded commit.",
+                "Check the block pins",
+            ),
+            task(
                 "Check Terragrunt format",
                 "terragrunt hcl fmt --check in environments/.",
                 "Terragrunt HCL Format",
@@ -148,9 +153,9 @@ stages = {
     "ci_tfv": stage(
         "ci.yml",
         "terraform-validate",
-        "Terraform validate",
+        "Terraform validate and test",
         "ubuntu-latest, no credentials",
-        "terraform validate of the four modules, without a backend and without calling AWS. Terraform is validated offline only: no workflow plans or applies it.",
+        "Validates every unit of dev and prod and tests the components that have tests, without a backend and without calling AWS. Terraform is checked offline only: no workflow plans or applies it.",
         [
             task(
                 "Check out, install tools",
@@ -158,19 +163,14 @@ stages = {
                 ["Checkout Repository", "Setup IaC Tooling"],
             ),
             task(
-                "Validate auth and auth-bff",
-                "init -backend=false and validate for modules/auth and modules/auth-bff.",
-                "Validate Modules",
+                "Validate every unit",
+                "terragrunt validate in each unit of dev and prod, with mocked dependencies and a placeholder bucket name.",
+                "Validate every unit",
             ),
             task(
-                "Validate the cert module",
-                "Writes a throwaway root in the runner temp folder with both provider aliases (the module declares aws.us_east_1) and placeholder inputs, then init and validate.",
-                "Validate Certificate Module",
-            ),
-            task(
-                "Validate the frontend module",
-                "Throwaway root with only the default provider: the module takes the certificate ARN as an input and has no DNS and no us-east-1 resource.",
-                "Validate Frontend Module",
+                "Test the components",
+                "init -backend=false and terraform test, with simulated providers, in each module that has tests.",
+                "Test the components",
             ),
         ],
     ),
@@ -221,9 +221,9 @@ stages = {
         "Checks the deploy and guard scripts in scripts/ with fake AWS clients: no credentials and no network.",
         [
             task(
-                "Check out, set up Python",
-                "Gets the code and Python 3.14.",
-                ["Checkout Repository", "Setup Python"],
+                "Check out, install tools",
+                "Gets the code, the pinned Terraform and Terragrunt (the Terraform guard tests run them offline) and Python 3.14.",
+                ["Checkout Repository", "Setup IaC Tooling", "Setup Python"],
             ),
             task(
                 "Install pinned packages",
