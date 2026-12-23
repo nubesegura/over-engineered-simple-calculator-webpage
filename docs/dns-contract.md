@@ -1,6 +1,6 @@
 # DNS contract of the webpage (producer `webpage`, schema version 2)
 
-> **Status:** draft written with task 1.1-1.3 of spec 010; the final check against the DNS repository reader happens at task 5.4.
+> **Status:** final for schema version 2. It matches the publisher code (`scripts/dns_contract.py`, `scripts/contract_publisher.py`) and the contract published by the dev and prod deployments of spec 010 ([ADR 0010](adr/0010-dns-contract-and-nested-stacks.md)).
 
 This repository creates no DNS record and calls no DNS service. Everything the DNS needs from the webpage is published as SSM parameters of its own account, and the DNS repository reads them and applies the records. This page describes what is published, when, and what a reader must check.
 

@@ -1,9 +1,8 @@
 name: Deploy PROD
 
 # Gitflow: every push to main deploys prod (only when the repository variable DEPLOY_ON_PUSH is 'true'; otherwise a push runs no job, not even CI; a manual run always runs CI and then deploys). Deploys target the new accounts with
-# CloudFormation only; the old accounts are not touched. The "prod" GitHub environment should have
-# required reviewers so the apply waits for a manual approval (recommended; none is configured today:
-# owner exception, single-user organization).
+# CloudFormation only; the old accounts are not touched. The "prod" GitHub environment restricts deployments
+# to the main branch.
 on:
   push:
     branches:
