@@ -41,7 +41,7 @@ locals {
 # object; building and uploading it belongs to the cutover. No alias and no version, as the template.
 # The alarms of the block have no OK action, so they are off and declared below.
 module "function" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/lambda-function?ref=v0.8.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/lambda-function?ref=v0.10.0"
 
   context                   = var.context
   region_code               = local.region_code
@@ -84,7 +84,7 @@ resource "aws_lambda_function_url" "this" {
 # Alarms notify only a topic of their own region, and the certificate topic lives in us-east-1: the function
 # has its own topic. Accepted gap G8: no customer managed key.
 module "alerts" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/sns-topic?ref=v0.8.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/sns-topic?ref=v0.10.0"
 
   context                 = var.context
   region_code             = local.region_code
@@ -96,7 +96,7 @@ module "alerts" {
 }
 
 module "alarms" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/cloudwatch-alarm?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/cloudwatch-alarm?ref=v0.10.0"
 
   context     = var.context
   region_code = local.region_code

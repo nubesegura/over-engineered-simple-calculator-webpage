@@ -11,7 +11,7 @@ locals {
 # No subject alternative names. The block waits until ACM sees the CNAME in public DNS, for 45 minutes at most
 # (the role session of a pipeline lasts 60), and returns the ARN only once the certificate is issued.
 module "certificate" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/acm-certificate?ref=v0.8.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/acm-certificate?ref=v0.10.0"
 
   providers = {
     aws = aws.us_east_1
