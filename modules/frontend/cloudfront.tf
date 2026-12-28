@@ -15,7 +15,7 @@ locals {
 # 403 of the private bucket for a missing key serves the app shell. No logging (accepted gap CFD-05) and no
 # geographic restriction (CFD-13), as the template.
 module "distribution" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/cloudfront-distribution?ref=v0.9.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/cloudfront-distribution?ref=v0.10.0"
 
   context         = var.context
   region_code     = local.region_code

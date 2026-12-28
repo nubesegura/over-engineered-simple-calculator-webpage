@@ -28,7 +28,7 @@ locals {
 # Fixed by the block: users created and recovered by an administrator only, four character classes, temporary
 # password of 7 days, token revocation, no user enumeration, clients without a secret.
 module "user_pool" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/cognito-user-pool?ref=v0.9.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/cognito-user-pool?ref=v0.10.0"
 
   context             = var.context
   region_code         = local.region_code
