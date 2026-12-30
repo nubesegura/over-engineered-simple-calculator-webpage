@@ -25,7 +25,7 @@ locals {
 # module and the distribution: it would close a cycle (origin and bucket policy need each other).
 # ---------------------------------------------------------
 module "bucket" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/s3-bucket?ref=v0.9.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/s3-bucket?ref=v1.0.0"
 
   context       = var.context
   region_code   = local.region_code
