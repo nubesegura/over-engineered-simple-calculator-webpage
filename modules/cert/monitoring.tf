@@ -27,7 +27,7 @@ locals {
 
 # Accepted gap G8: no customer managed key for the topic, as in the template.
 module "alerts" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/sns-topic?ref=v0.8.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/sns-topic?ref=v1.0.0"
 
   providers = {
     aws = aws.us_east_1
@@ -43,7 +43,7 @@ module "alerts" {
 }
 
 module "certificate_expiry_alarms" {
-  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/cloudwatch-alarm?ref=v0.5.0"
+  source = "git::https://github.com/nubesegura/nubesegura-terraform-modules.git//blocks/aws/cloudwatch-alarm?ref=v1.0.0"
 
   providers = {
     aws = aws.us_east_1

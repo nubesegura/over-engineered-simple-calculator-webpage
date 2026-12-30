@@ -27,13 +27,13 @@ The pins are recorded in `block-pins.txt` (release tag and commit).
 
 | Block (`blocks/`) | Tag | Module names (component) | CloudFormation resources it replaces |
 |---|---|---|---|
-| `acm-certificate` | `v0.8.0` | `certificate` (cert) | `AWS::CertificateManager::Certificate` |
-| `sns-topic` | `v0.8.0` | `alerts` (cert, auth-bff) | `AWS::SNS::Topic`, `AWS::SNS::TopicPolicy`, `AWS::SNS::Subscription` |
-| `cloudwatch-alarm` | `v0.5.0` | `certificate_expiry_alarms` (cert), `alarms` (auth-bff) | `AWS::CloudWatch::Alarm` |
-| `lambda-function` | `v0.8.0` | `function` (auth-bff) | `AWS::Serverless::Function`, `AWS::IAM::Role`, `AWS::IAM::RolePolicy`, `AWS::Logs::LogGroup` |
-| `cognito-user-pool` | `v0.9.0` | `user_pool` (auth) | `AWS::Cognito::UserPool`, `AWS::Cognito::UserPoolClient` (public) |
-| `cloudfront-distribution` | `v0.9.0` | `distribution` (frontend) | `AWS::CloudFront::Distribution`, `OriginAccessControl`, `ResponseHeadersPolicy` |
-| `s3-bucket` | `v0.9.0` | `bucket` (frontend) | `AWS::S3::Bucket`, `AWS::S3::BucketPolicy` |
+| `acm-certificate` | `v1.0.0` | `certificate` (cert) | `AWS::CertificateManager::Certificate` |
+| `sns-topic` | `v1.0.0` | `alerts` (cert, auth-bff) | `AWS::SNS::Topic`, `AWS::SNS::TopicPolicy`, `AWS::SNS::Subscription` |
+| `cloudwatch-alarm` | `v1.0.0` | `certificate_expiry_alarms` (cert), `alarms` (auth-bff) | `AWS::CloudWatch::Alarm` |
+| `lambda-function` | `v1.0.0` | `function` (auth-bff) | `AWS::Serverless::Function`, `AWS::IAM::Role`, `AWS::IAM::RolePolicy`, `AWS::Logs::LogGroup` |
+| `cognito-user-pool` | `v1.0.0` | `user_pool` (auth) | `AWS::Cognito::UserPool`, `AWS::Cognito::UserPoolClient` (public) |
+| `cloudfront-distribution` | `v1.0.0` | `distribution` (frontend) | `AWS::CloudFront::Distribution`, `OriginAccessControl`, `ResponseHeadersPolicy` |
+| `s3-bucket` | `v1.0.0` | `bucket` (frontend) | `AWS::S3::Bucket`, `AWS::S3::BucketPolicy` |
 
 ## Resource types
 
